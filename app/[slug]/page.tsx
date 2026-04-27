@@ -14,10 +14,18 @@ import { getRelatedPosts } from '@/lib/related-content'
 import { getPostKnowledgeContext } from '@/lib/knowledge'
 import { getPublicContentCacheNamespace } from '@/lib/cache'
 import { getSiteUrl } from '@/lib/site-config'
+import type { KnowledgeTopicRelationType } from '@/lib/knowledge'
 
 // Cloudflare Workers 缓存策略
 export const revalidate = 86400 // 24小时缓存
 export const dynamicParams = true
+
+const topicRelationLabels: Record<KnowledgeTopicRelationType, string> = {
+  mentions: '提及',
+  supports: '支持',
+  contradicts: '反驳',
+  related: '相关',
+}
 
 export async function generateMetadata({
   params,
@@ -301,9 +309,12 @@ export default async function PostPage({
                         <Link
                           key={topic.slug}
                           href={`/topics/${topic.slug}`}
-                          className="rounded-full border border-[var(--editor-accent)]/15 bg-[var(--editor-accent)]/8 px-3 py-1.5 text-sm text-[var(--editor-accent)] transition hover:bg-[var(--editor-accent)]/12"
+                          className="inline-flex items-center gap-2 rounded-full border border-[var(--editor-accent)]/15 bg-[var(--editor-accent)]/8 px-3 py-1.5 text-sm text-[var(--editor-accent)] transition hover:bg-[var(--editor-accent)]/12"
                         >
-                          {topic.title}
+                          <span>{topic.title}</span>
+                          <span className="rounded-full bg-[var(--background)]/80 px-1.5 py-0.5 text-[10px] leading-none text-[var(--stone-gray)]">
+                            {topicRelationLabels[topic.relation_type]}
+                          </span>
                         </Link>
                       ))}
                     </div>

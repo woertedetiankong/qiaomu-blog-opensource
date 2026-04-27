@@ -1,5 +1,7 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
+import { cookies } from 'next/headers'
+import { COOKIE_NAME, isAdminAuthenticated } from '@/lib/admin-auth'
 import { getAppCloudflareEnv } from '@/lib/cloudflare'
 import {
   getPublicTopicBySlug,
@@ -10,6 +12,7 @@ import {
 import { getSiteHeaderData } from '@/lib/site'
 import { SiteHeader } from '@/components/SiteHeader'
 import { SiteFooter } from '@/components/SiteFooter'
+import type { KnowledgeTopicRelationType } from '@/lib/knowledge'
 
 type PageProps = {
   params: Promise<{ slug: string }>
@@ -22,6 +25,13 @@ function formatDate(ts: number) {
     day: 'numeric',
   })
 }
+
+const relationGroups: Array<{ type: KnowledgeTopicRelationType; title: string; empty: string }> = [
+  { type: 'mentions', title: '提及', empty: '还没有提及这个主题的公开文章。' },
+  { type: 'supports', title: '支持', empty: '还没有支持这个主题的公开文章。' },
+  { type: 'contradicts', title: '反驳', empty: '还没有反驳或修正这个主题的公开文章。' },
+  { type: 'related', title: '相关', empty: '还没有间接相关的公开文章。' },
+]
 
 export async function generateMetadata({ params }: PageProps) {
   const { slug } = await params
@@ -47,12 +57,20 @@ export default async function TopicPage({ params }: PageProps) {
   const topic = await getPublicTopicBySlug(env.DB, slug)
   if (!topic) notFound()
 
-  const [posts, relatedTopics, sources, headerData] = await Promise.all([
+  const cookieStore = await cookies()
+  const adminToken = cookieStore.get(COOKIE_NAME)?.value
+
+  const [posts, relatedTopics, sources, headerData, isAdmin] = await Promise.all([
     getPublicTopicPosts(env.DB, topic.id),
     getRelatedPublicTopics(env.DB, topic.id),
     getTopicPublicSources(env.DB, topic.id),
     getSiteHeaderData(env.DB),
+    isAdminAuthenticated(adminToken),
   ])
+  const postsByRelation = relationGroups.map((group) => ({
+    ...group,
+    posts: posts.filter((post) => post.relation_type === group.type),
+  }))
 
   return (
     <div className="min-h-screen bg-[var(--background)] flex flex-col">
@@ -85,34 +103,71 @@ export default async function TopicPage({ params }: PageProps) {
               </span>
             ))}
           </div>
+          {isAdmin && (
+            <div className="mt-6 flex flex-wrap gap-2">
+              <Link
+                href="/admin/knowledge"
+                className="rounded-lg border border-[var(--editor-line)] bg-[var(--editor-panel)] px-3 py-2 text-sm text-[var(--editor-muted)] transition hover:border-[var(--editor-accent)]/35 hover:text-[var(--editor-accent)]"
+              >
+                编辑主题
+              </Link>
+              <Link
+                href={`/admin/knowledge?type=topic_mention`}
+                className="rounded-lg border border-[var(--editor-line)] bg-[var(--editor-panel)] px-3 py-2 text-sm text-[var(--editor-muted)] transition hover:border-[var(--editor-accent)]/35 hover:text-[var(--editor-accent)]"
+              >
+                查看知识建议
+              </Link>
+            </div>
+          )}
         </header>
 
-        <section className="space-y-0">
+        <section>
           <h2 className="mb-3 text-lg font-semibold text-[var(--editor-ink)]">相关文章</h2>
           {posts.length > 0 ? (
-            posts.map((post) => (
-              <article key={post.slug} className="border-t border-[var(--editor-line)] first:border-t-0">
-                <Link href={`/${post.slug}`} className="block py-6 transition hover:bg-[var(--editor-panel)]">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--stone-gray)]">
-                    <time>{formatDate(post.published_at)}</time>
-                    {post.category && (
-                      <>
-                        <span aria-hidden>·</span>
-                        <span>{post.category}</span>
-                      </>
-                    )}
-                  </div>
-                  <h3 className="mt-2 text-xl font-semibold leading-snug text-[var(--editor-ink)] hover:text-[var(--editor-accent)]">
-                    {post.title}
-                  </h3>
-                  {post.description && (
-                    <p className="mt-3 line-clamp-2 text-sm leading-6 text-[var(--editor-muted)]">
-                      {post.description}
-                    </p>
-                  )}
-                </Link>
-              </article>
-            ))
+            <div className="space-y-8">
+              {postsByRelation
+                .filter((group) => group.posts.length > 0)
+                .map((group) => (
+                  <section key={group.type}>
+                    <div className="mb-2 flex items-center gap-2">
+                      <h3 className="text-sm font-semibold text-[var(--editor-ink)]">{group.title}</h3>
+                      <span className="rounded-full bg-[var(--editor-soft)] px-2 py-0.5 text-xs text-[var(--stone-gray)]">
+                        {group.posts.length}
+                      </span>
+                    </div>
+                    <div>
+                      {group.posts.map((post) => (
+                        <article key={`${group.type}:${post.slug}`} className="border-t border-[var(--editor-line)] first:border-t-0">
+                          <Link href={`/${post.slug}`} className="block py-6 transition hover:bg-[var(--editor-panel)]">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--stone-gray)]">
+                              <time>{formatDate(post.published_at)}</time>
+                              {post.category && (
+                                <>
+                                  <span aria-hidden>·</span>
+                                  <span>{post.category}</span>
+                                </>
+                              )}
+                            </div>
+                            <h4 className="mt-2 text-xl font-semibold leading-snug text-[var(--editor-ink)] hover:text-[var(--editor-accent)]">
+                              {post.title}
+                            </h4>
+                            {post.description && (
+                              <p className="mt-3 line-clamp-2 text-sm leading-6 text-[var(--editor-muted)]">
+                                {post.description}
+                              </p>
+                            )}
+                            {post.evidence && (
+                              <p className="mt-3 line-clamp-2 border-l-2 border-[var(--editor-accent)]/25 pl-3 text-xs leading-5 text-[var(--stone-gray)]">
+                                {post.evidence}
+                              </p>
+                            )}
+                          </Link>
+                        </article>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+            </div>
           ) : (
             <div className="rounded-xl border border-dashed border-[var(--editor-line)] px-6 py-10 text-center text-sm text-[var(--editor-muted)]">
               这个主题还没有公开文章。
@@ -120,11 +175,10 @@ export default async function TopicPage({ params }: PageProps) {
           )}
         </section>
 
-        {(relatedTopics.length > 0 || sources.length > 0) && (
-          <aside className="mt-12 grid gap-6 border-t border-[var(--editor-line)] pt-8 sm:grid-cols-2">
-            {relatedTopics.length > 0 && (
-              <section>
-                <h2 className="mb-3 text-lg font-semibold text-[var(--editor-ink)]">相关主题</h2>
+        <aside className="mt-12 grid gap-6 border-t border-[var(--editor-line)] pt-8 sm:grid-cols-2">
+          <section>
+            <h2 className="mb-3 text-lg font-semibold text-[var(--editor-ink)]">相关主题</h2>
+            {relatedTopics.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {relatedTopics.map((item) => (
                     <Link
@@ -136,12 +190,14 @@ export default async function TopicPage({ params }: PageProps) {
                     </Link>
                   ))}
                 </div>
-              </section>
+            ) : (
+              <p className="text-sm leading-6 text-[var(--editor-muted)]">还没有通过共同文章连接到其他公开主题。</p>
             )}
+          </section>
 
-            {sources.length > 0 && (
-              <section>
-                <h2 className="mb-3 text-lg font-semibold text-[var(--editor-ink)]">公开来源</h2>
+          <section>
+            <h2 className="mb-3 text-lg font-semibold text-[var(--editor-ink)]">公开来源</h2>
+            {sources.length > 0 ? (
                 <div className="space-y-2">
                   {sources.map((source) => (
                     source.url ? (
@@ -155,10 +211,11 @@ export default async function TopicPage({ params }: PageProps) {
                     )
                   ))}
                 </div>
-              </section>
+            ) : (
+              <p className="text-sm leading-6 text-[var(--editor-muted)]">暂无公开来源。管理员可以在后台把可信来源设为公开。</p>
             )}
-          </aside>
-        )}
+          </section>
+        </aside>
       </main>
       <SiteFooter />
     </div>

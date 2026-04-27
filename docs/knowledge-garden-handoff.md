@@ -29,6 +29,16 @@
 - `knowledge_suggestions`：保存待审核知识维护建议。
 - `knowledge_events`：保存导入、审核、忽略、健康检查等事件日志。
 
+已补齐后台维护查询与更新能力：
+
+- 查询后台主题列表，包含文章数、公开状态、更新时间。
+- 更新主题标题、slug、摘要、标签、公开 / 私有状态。
+- 查询来源列表，包含 URL、Obsidian 路径、frontmatter、外链、公开状态、关联文章。
+- 切换来源 `visibility` 为 `private` / `public`。
+- 按建议类型、文章 ID、Obsidian 来源筛选待审核建议。
+- 主题关系已支持 `mentions` / `supports` / `contradicts` / `related` 四种公开文章到主题关系。
+- `source_of` 保持为来源到文章的归档关系。
+
 相关文件：
 
 - `db/schema.sql`
@@ -91,9 +101,42 @@ Chrome clipper 现在会把当前网页地址传为：
 能力：
 
 - 查看待审核建议。
-- 确认建议：创建或更新主题，并写入文章到主题的 `mentions` 关系。
+- 按建议类型筛选。
+- 按文章 ID 筛选。
+- 只看 Obsidian 导入建议。
+- 确认建议：创建或更新主题，并写入文章到主题的关系。
+- 审核主题建议时可选择关系类型：
+  - `mentions`：提及。
+  - `supports`：支持。
+  - `contradicts`：反驳 / 修正。
+  - `related`：相关。
 - 忽略建议。
 - 运行健康检查：找出没有主题关系的公开文章，并生成建议。
+- 管理主题：
+  - 修改标题、slug、摘要、标签。
+  - 切换公开 / 私有。
+- 管理来源：
+  - 查看来源 URL、Obsidian 路径、frontmatter、外链、关联文章。
+  - 切换来源公开状态。
+- AI 维护设置：
+  - 复用现有 `ai_provider_profiles`。
+  - 支持选择知识维护专用模型。
+  - 未选择时回退全局默认 AI profile。
+  - 支持发布后自动生成 AI 建议开关，默认关闭。
+  - 支持配置 24 小时自动触发上限，默认 20 次。
+  - 支持配置失败重试次数，默认 1 次。
+- 手动生成 AI 维护建议：
+  - 可指定单篇文章 ID。
+  - 也可批量处理最近 1 / 3 / 5 / 10 篇公开文章。
+  - AI 建议仍进入待审核队列，不直接修改公开主题或关系。
+- 自动生成 AI 维护建议：
+  - 仅对带知识元数据的发布 / 更新触发。
+  - 自动生成仍进入待审核队列，不直接修改公开主题或关系。
+  - 失败不阻塞文章保存。
+- AI 建议质量提示：
+  - 根据置信度、证据片段、理由、摘要、标签生成 `qualityScore`。
+  - 建议卡片显示“质量高 / 需复核 / 谨慎确认”。
+  - 缺少置信度、证据、理由、摘要偏薄等问题会显示为质量提示。
 - 查看维护日志。
 
 相关文件：
@@ -102,6 +145,7 @@ Chrome clipper 现在会把当前网页地址传为：
 - `app/admin/(protected)/knowledge/KnowledgeManager.tsx`
 - `app/api/admin/knowledge/route.ts`
 - `app/admin/(protected)/layout.tsx`
+- `lib/knowledge-ai.ts`
 
 ### 6. 前台知识花园展示
 
@@ -110,9 +154,22 @@ Chrome clipper 现在会把当前网页地址传为：
 - `/topics`：公开主题索引。
 - `/topics/[slug]`：主题详情页。
 
+主题详情页已补充：
+
+- 相关文章按关系类型分组展示：
+  - 提及。
+  - 支持。
+  - 反驳。
+  - 相关。
+- 相关文章为空时显示明确空状态。
+- 关系证据片段会在主题文章列表中展示。
+- 相关主题为空时显示明确空状态。
+- 公开来源为空时显示明确空状态。
+- 管理员登录时显示“编辑主题 / 查看知识建议”入口。
+
 文章详情页新增：
 
-- 相关主题。
+- 相关主题，并显示这篇文章和主题之间的关系语义。
 - 反向链接。
 
 搜索新增：
@@ -148,8 +205,15 @@ Obsidian / Chrome Clipper / 后台编辑
         ↓
 确认后：
   创建/更新 knowledge_topics
-  写入 knowledge_relations
+  写入 knowledge_relations（mentions / supports / contradicts / related）
   写入 approve 事件
+        ↓
+管理员可继续在 /admin/knowledge：
+  编辑主题元数据和公开状态
+  查看来源元数据并切换来源公开状态
+  选择知识维护 AI 模型
+  开启/关闭发布后自动 AI 建议
+  手动生成 AI 维护建议
         ↓
 前台 /topics、文章详情、搜索展示公开知识结构
 ```
@@ -165,14 +229,32 @@ npm run test:run
 
 测试结果：
 
-- 24 个测试文件通过。
-- 86 个测试通过。
+- 26 个测试文件通过。
+- 114 个测试通过。
 
 新增测试：
 
 - `tests/lib/knowledge.test.ts`
+- `tests/lib/knowledge-ai.test.ts`
 - `tests/lib/obsidian-knowledge-meta.test.ts`
+- `tests/app/api/admin-knowledge.route.test.ts`
 - 更新 `tests/app/api/search.route.test.ts`
+- 更新关系类型相关测试：
+  - AI 输出非法 `relationType` 时回退 `mentions`。
+  - 审核建议时写入选定关系类型。
+  - 主题页查询返回关系类型和证据片段。
+  - 管理员审核 API 透传 `relationType` 覆盖值。
+- 更新 AI 建议质量测试：
+  - 高质量建议写入 `qualityScore` / `qualityLevel` / `qualityFlags`。
+  - 信息不足的建议会标记缺少置信度、证据、理由和摘要。
+- 更新自动触发 AI 建议测试：
+  - 默认自动触发关闭。
+  - 开启后发布含知识元数据的文章会调度自动 AI 建议。
+  - 后台文章更新含知识元数据时会调度自动 AI 建议。
+  - 达到 24 小时上限时跳过并写事件。
+  - 同一文章 6 小时内已自动触发时跳过。
+  - AI 调用失败时按配置重试，并写入失败事件。
+  - 后台设置 API 可保存自动触发开关、上限和重试次数。
 
 未完全通过的检查：
 
@@ -185,6 +267,14 @@ npm run build
 ```text
 You must be logged in to use wrangler dev in remote mode.
 ```
+
+沙箱中直接运行 `npm run build` 时可能先看到：
+
+```text
+Failed to start the remote proxy session: spawn EPERM
+```
+
+放开权限后会显示上面的 Wrangler 未登录错误。
 
 另外：
 
@@ -201,7 +291,7 @@ npx tsc --noEmit
 
 1. 知识建议目前是确定性生成，不是真正的 LLM 综合判断。
 
-   当前主要基于：
+   确定性 ingest 仍主要基于：
 
    - Obsidian `[[wikilink]]`
    - `source_url`
@@ -209,20 +299,27 @@ npx tsc --noEmit
    - `frontmatter`
    - `outbound_links`
 
+   另外已支持后台手动触发运行期 AI 维护建议；发布后自动 AI 建议也已支持，但默认关闭。
+
 2. 主题摘要需要后台人工补充。
 
-   审核主题建议时可以编辑摘要，但暂未接入 AI 自动生成主题摘要。
+   审核主题建议和主题管理页都可以编辑摘要，但暂未接入 AI 自动生成主题摘要。
 
 3. 来源默认私有。
 
-   `knowledge_sources.visibility` 默认为 `private`。当前前台主题页只展示 `public` 来源，但还没有后台开关把来源改成公开。
+   `knowledge_sources.visibility` 默认为 `private`。后台来源管理页已支持手动切换公开状态；前台主题页只展示 `public` 来源。
 
-4. 关系类型已建模，但第一版主要使用：
+4. 关系类型已闭环到审核、入库和前台展示。
+
+   已支持：
 
    - `mentions`
+   - `supports`
+   - `contradicts`
+   - `related`
    - `source_of`
 
-   `supports`、`contradicts`、`related` 还没有完整 UI 和生成流程。
+   但更深层的关系维护仍是轻量版：还没有关系冲突合并、批量改关系、关系网络图。
 
 5. 健康检查目前是轻量版。
 
@@ -240,46 +337,63 @@ npx tsc --noEmit
 
 ## 后续实现计划
 
-### P0：让第一版闭环更可用
+### P0：让第一版闭环更可用（已完成）
 
-- 后台知识维护页增加筛选：
+- 后台知识维护页已增加筛选：
   - 按建议类型筛选。
-  - 按文章筛选。
+  - 按文章 ID 筛选。
   - 只看 Obsidian 导入建议。
-- 后台支持编辑主题：
+- 后台已支持编辑主题：
   - 修改标题、slug、摘要、标签。
   - 切换公开 / 私有。
-- 后台支持来源管理：
+- 后台已支持来源管理：
   - 查看来源 URL、Obsidian 路径、frontmatter、外链。
   - 切换来源公开状态。
-- 主题详情页增加空状态和管理入口：
+- 主题详情页已增加空状态和管理入口：
   - 管理员登录时显示“编辑主题 / 查看建议”入口。
 
-### P1：接入 AI 维护建议
+### P1：接入 AI 维护建议（已完成第一版）
 
-- 在文章保存或 Obsidian 发布后，调用现有 AI provider 生成更丰富的建议：
+- 后台已支持调用现有 AI provider/profile 生成更丰富的建议：
   - 推荐主题。
   - 主题摘要草稿。
-  - 文章和已有主题的关系。
-  - 可能的冲突点。
+  - 文章和已有主题的关系类型。
+  - AI 理由。
+  - 证据片段。
   - 可能缺失的概念页。
+- AI 输出的 `relationType` 已规范化：
+  - 只接受 `mentions` / `supports` / `contradicts` / `related`。
+  - 非法值回退 `mentions`。
+- 支持知识维护专用模型配置：
+  - 使用 `site_settings.knowledge_ai_profile_id` 保存。
+  - 未设置时回退全局默认 AI profile。
+- 支持自动触发配置：
+  - `site_settings.knowledge_ai_auto_enabled` 保存开关，默认关闭。
+  - `site_settings.knowledge_ai_auto_daily_limit` 保存 24 小时上限，默认 20。
+  - `site_settings.knowledge_ai_auto_retry_count` 保存失败重试次数，默认 1。
 - 建议仍进入 `knowledge_suggestions`，保持人工审核。
-- 后台建议卡片显示 AI 理由和证据片段。
+- 后台建议卡片已显示 AI 理由、证据片段、模型来源和置信度。
+- 后台建议卡片已支持审核前调整关系类型。
+- 后台建议卡片已显示建议质量评分和质量提示。
+- 当前支持手动触发和发布后自动触发；自动触发只覆盖带知识元数据的发布 / 更新，且默认关闭。
 
-### P2：强化知识图谱体验
+### P2：强化知识图谱体验（部分完成）
 
 - `/topics` 增加分组：
   - 热门主题。
   - 最近更新。
   - 孤立主题。
   - 主题簇。
-- `/topics/[slug]` 增加：
+- `/topics/[slug]` 已完成：
+  - 按关系类型分区展示相关文章。
+  - 展示证据片段。
+- `/topics/[slug]` 仍待增强：
   - 时间线。
   - 相关主题网络。
-  - 支持 / 反驳 / 延伸阅读分区。
-- 文章详情页增加：
-  - “这篇文章连接到哪些长期主题”的说明。
-  - 更清晰的反向链接来源。
+- 文章详情页已显示相关主题的关系语义。
+- 文章详情页仍待增强：
+  - “这篇文章连接到哪些长期主题”的说明文案。
+  - 更清晰的反向链接来源和共同主题解释。
 
 ### P3：完整 LLM Wiki 运维能力
 
@@ -308,4 +422,4 @@ npx tsc --noEmit
 
 推荐下一步：
 
-先做 P0 的“主题编辑 + 来源公开开关”。这会让已经落地的知识结构真正可管理，也能验证当前 schema 是否足够稳定。
+继续强化知识运维能力：实现更完整的 lint 报告页（重复主题、陈旧摘要、潜在矛盾、缺少来源、重要概念未建页），以及关系质量维护能力（批量改关系、合并重复关系、关系网络图）。

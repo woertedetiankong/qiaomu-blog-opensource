@@ -3,8 +3,11 @@ import { mapPostWithTags } from '@/lib/repositories/post-mappers'
 import type { Post, PostWithTags } from '@/lib/repositories/types'
 
 export type KnowledgeRelationType = 'mentions' | 'source_of' | 'supports' | 'contradicts' | 'related'
+export type KnowledgeTopicRelationType = Exclude<KnowledgeRelationType, 'source_of'>
 export type KnowledgeSuggestionStatus = 'pending' | 'approved' | 'ignored'
 export type KnowledgeSuggestionType = 'topic_mention' | 'source_link' | 'lint_missing_topic' | 'lint_orphan_topic' | 'lint_duplicate_topic'
+
+const topicRelationTypes: KnowledgeTopicRelationType[] = ['mentions', 'supports', 'contradicts', 'related']
 
 export interface KnowledgeTopic {
   id: number
@@ -37,6 +40,12 @@ export interface KnowledgeSuggestionView extends Omit<KnowledgeSuggestion, 'payl
   payload: Record<string, unknown>
 }
 
+export interface KnowledgeSuggestionFilters {
+  type?: KnowledgeSuggestionType | 'all'
+  postId?: number
+  source?: 'obsidian' | 'all'
+}
+
 export interface KnowledgeEvent {
   id: number
   event_type: string
@@ -58,6 +67,27 @@ export interface KnowledgeSource {
   created_at: number
 }
 
+export interface KnowledgeSourceView extends Omit<KnowledgeSource, 'frontmatter' | 'outbound_links'> {
+  frontmatter: Record<string, unknown>
+  outbound_links: string[]
+  post_title: string | null
+  post_slug: string | null
+}
+
+export interface KnowledgeAdminTopic extends KnowledgeTopicWithTags {
+  post_count: number
+}
+
+export interface KnowledgeTopicPost extends PostWithTags {
+  relation_type: KnowledgeTopicRelationType
+  evidence: string | null
+}
+
+export interface KnowledgeTopicWithRelation extends KnowledgeTopicWithTags {
+  relation_type: KnowledgeTopicRelationType
+  evidence: string | null
+}
+
 type KnowledgeIngestInput = {
   postId: number
   postTitle: string
@@ -71,6 +101,15 @@ type KnowledgeIngestInput = {
 type ApproveSuggestionInput = {
   id: number
   payload?: Record<string, unknown>
+}
+
+type UpdateTopicInput = {
+  id: number
+  title: string
+  slug: string
+  summary?: string | null
+  tags?: string[]
+  isPublic: boolean
 }
 
 let knowledgeSchemaInitialized = false
@@ -143,6 +182,12 @@ export function buildKnowledgeSlug(title: string): string {
   return base || `topic-${stableHash(title.trim())}`
 }
 
+export function normalizeKnowledgeTopicRelationType(value: unknown): KnowledgeTopicRelationType {
+  return topicRelationTypes.includes(value as KnowledgeTopicRelationType)
+    ? value as KnowledgeTopicRelationType
+    : 'mentions'
+}
+
 function mapTopic(row: KnowledgeTopic): KnowledgeTopicWithTags {
   return {
     ...row,
@@ -154,6 +199,14 @@ function suggestionPayload(row: KnowledgeSuggestion): KnowledgeSuggestionView {
   return {
     ...row,
     payload: readJsonObject(row.payload),
+  }
+}
+
+function mapSourceView(row: KnowledgeSource & { post_title: string | null; post_slug: string | null }): KnowledgeSourceView {
+  return {
+    ...row,
+    frontmatter: readJsonObject(row.frontmatter),
+    outbound_links: readJsonArray(row.outbound_links),
   }
 }
 
@@ -406,6 +459,7 @@ async function approveTopicSuggestion(
   const summary = typeof payload.summary === 'string' ? payload.summary.trim() : ''
   const tags = normalizeStringArray(payload.tags, 12)
   const postId = Number(payload.postId || suggestion.post_id || 0)
+  const relationType = normalizeKnowledgeTopicRelationType(payload.relationType)
 
   if (!topicTitle || !topicSlug || !postId) {
     throw new Error('Invalid topic suggestion payload')
@@ -435,9 +489,9 @@ async function approveTopicSuggestion(
     .prepare(
       `INSERT OR IGNORE INTO knowledge_relations
         (from_type, from_id, to_type, to_id, relation_type, evidence)
-       VALUES ('post', ?, 'topic', ?, 'mentions', ?)`,
+       VALUES ('post', ?, 'topic', ?, ?, ?)`,
     )
-    .bind(postId, topic.id, typeof payload.evidence === 'string' ? payload.evidence : null)
+    .bind(postId, topic.id, relationType, typeof payload.evidence === 'string' ? payload.evidence : null)
     .run()
 
   await insertKnowledgeEvent(db, 'approve_topic', 'topic', topic.id, {
@@ -445,6 +499,7 @@ async function approveTopicSuggestion(
     postId,
     topicTitle,
     topicSlug,
+    relationType,
   })
 }
 
@@ -517,7 +572,7 @@ export async function runKnowledgeLint(db: Database): Promise<number> {
          ON rel.from_type = 'post'
         AND rel.from_id = posts.id
         AND rel.to_type = 'topic'
-        AND rel.relation_type = 'mentions'
+        AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
        WHERE posts.status = 'published'
          AND posts.password IS NULL
          AND posts.is_hidden = 0
@@ -580,18 +635,173 @@ export async function runKnowledgeLint(db: Database): Promise<number> {
   return created
 }
 
-export async function getKnowledgeAdminDashboard(db: Database) {
+async function getAdminSuggestions(db: Database, filters: KnowledgeSuggestionFilters) {
+  const where = ["status = 'pending'"]
+  const binds: Array<string | number> = []
+
+  if (filters.type && filters.type !== 'all') {
+    where.push('type = ?')
+    binds.push(filters.type)
+  }
+
+  if (filters.postId && filters.postId > 0) {
+    where.push('post_id = ?')
+    binds.push(filters.postId)
+  }
+
+  if (filters.source === 'obsidian') {
+    where.push(
+      `EXISTS (
+        SELECT 1 FROM knowledge_sources sources
+        WHERE sources.post_id = knowledge_suggestions.post_id
+          AND coalesce(sources.obsidian_path, '') != ''
+      )`,
+    )
+  }
+
+  const statement = db.prepare(
+    `SELECT * FROM knowledge_suggestions
+     WHERE ${where.join(' AND ')}
+     ORDER BY created_at ASC
+     LIMIT 100`,
+  )
+  const suggestions = binds.length > 0
+    ? await statement.bind(...binds).all<KnowledgeSuggestion>()
+    : await statement.all<KnowledgeSuggestion>()
+
+  return suggestions.results.map(suggestionPayload)
+}
+
+export async function getKnowledgeAdminTopics(db: Database): Promise<KnowledgeAdminTopic[]> {
+  await ensureKnowledgeSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT topics.*,
+              count(DISTINCT posts.id) as post_count
+       FROM knowledge_topics topics
+       LEFT JOIN knowledge_relations rel
+         ON rel.to_type = 'topic'
+        AND rel.to_id = topics.id
+        AND rel.from_type = 'post'
+        AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
+       LEFT JOIN posts
+         ON posts.id = rel.from_id
+        AND posts.deleted_at IS NULL
+       GROUP BY topics.id
+       ORDER BY topics.updated_at DESC, topics.title ASC`,
+    )
+    .all<KnowledgeTopic & { post_count: number }>()
+
+  return results.map((topic) => ({
+    ...mapTopic(topic),
+    post_count: topic.post_count || 0,
+  }))
+}
+
+export async function getKnowledgeAdminSources(db: Database): Promise<KnowledgeSourceView[]> {
+  await ensureKnowledgeSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT sources.*,
+              posts.title as post_title,
+              posts.slug as post_slug
+       FROM knowledge_sources sources
+       LEFT JOIN posts ON posts.id = sources.post_id
+       ORDER BY sources.created_at DESC
+       LIMIT 200`,
+    )
+    .all<KnowledgeSource & { post_title: string | null; post_slug: string | null }>()
+
+  return results.map(mapSourceView)
+}
+
+export async function updateKnowledgeTopic(db: Database, input: UpdateTopicInput) {
   await ensureKnowledgeSchema(db)
 
-  const [suggestions, events, stats] = await Promise.all([
-    db
-      .prepare(
-        `SELECT * FROM knowledge_suggestions
-         WHERE status = 'pending'
-         ORDER BY created_at ASC
-         LIMIT 100`,
-      )
-      .all<KnowledgeSuggestion>(),
+  const title = input.title.trim()
+  const slug = buildKnowledgeSlug(input.slug || title)
+  const summary = input.summary?.trim() || null
+  const tags = normalizeStringArray(input.tags, 12)
+  const isPublic = input.isPublic ? 1 : 0
+
+  if (!input.id || !title || !slug) {
+    throw new Error('Invalid topic payload')
+  }
+
+  const existing = await db
+    .prepare('SELECT id FROM knowledge_topics WHERE id = ? LIMIT 1')
+    .bind(input.id)
+    .first<{ id: number }>()
+
+  if (!existing) {
+    throw new Error('Topic not found')
+  }
+
+  const conflict = await db
+    .prepare('SELECT id FROM knowledge_topics WHERE slug = ? AND id != ? LIMIT 1')
+    .bind(slug, input.id)
+    .first<{ id: number }>()
+
+  if (conflict) {
+    throw new Error('Topic slug already exists')
+  }
+
+  await db
+    .prepare(
+      `UPDATE knowledge_topics
+       SET title = ?,
+           slug = ?,
+           summary = ?,
+           tags = ?,
+           is_public = ?,
+           updated_at = strftime('%s', 'now')
+       WHERE id = ?`,
+    )
+    .bind(title, slug, summary, JSON.stringify(tags), isPublic, input.id)
+    .run()
+
+  await insertKnowledgeEvent(db, 'update_topic', 'topic', input.id, {
+    title,
+    slug,
+    isPublic: Boolean(isPublic),
+  })
+}
+
+export async function updateKnowledgeSourceVisibility(
+  db: Database,
+  id: number,
+  visibility: KnowledgeSource['visibility'],
+) {
+  await ensureKnowledgeSchema(db)
+
+  if (!id || (visibility !== 'private' && visibility !== 'public')) {
+    throw new Error('Invalid source visibility')
+  }
+
+  const existing = await db
+    .prepare('SELECT id FROM knowledge_sources WHERE id = ? LIMIT 1')
+    .bind(id)
+    .first<{ id: number }>()
+
+  if (!existing) {
+    throw new Error('Source not found')
+  }
+
+  await db
+    .prepare('UPDATE knowledge_sources SET visibility = ? WHERE id = ?')
+    .bind(visibility, id)
+    .run()
+
+  await insertKnowledgeEvent(db, 'update_source_visibility', 'source', id, { visibility })
+}
+
+export async function getKnowledgeAdminDashboard(db: Database, filters: KnowledgeSuggestionFilters = {}) {
+  await ensureKnowledgeSchema(db)
+
+  const [suggestions, topics, sources, events, stats] = await Promise.all([
+    getAdminSuggestions(db, filters),
+    getKnowledgeAdminTopics(db),
+    getKnowledgeAdminSources(db),
     db
       .prepare(
         `SELECT * FROM knowledge_events
@@ -608,7 +818,9 @@ export async function getKnowledgeAdminDashboard(db: Database) {
   ])
 
   return {
-    suggestions: suggestions.results.map(suggestionPayload),
+    suggestions,
+    topics,
+    sources,
     events: events.results.map((event) => ({
       ...event,
       payload: readJsonObject(event.payload),
@@ -633,7 +845,7 @@ export async function getPublicTopics(db: Database): Promise<KnowledgeTopicWithT
          ON rel.to_type = 'topic'
         AND rel.to_id = topics.id
         AND rel.from_type = 'post'
-        AND rel.relation_type = 'mentions'
+        AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
        LEFT JOIN posts
          ON posts.id = rel.from_id
         AND posts.status = 'published'
@@ -659,27 +871,38 @@ export async function getPublicTopicBySlug(db: Database, slug: string): Promise<
   return topic ? mapTopic(topic) : null
 }
 
-export async function getPublicTopicPosts(db: Database, topicId: number): Promise<PostWithTags[]> {
+export async function getPublicTopicPosts(db: Database, topicId: number): Promise<KnowledgeTopicPost[]> {
   await ensureKnowledgeSchema(db)
   const { results } = await db
     .prepare(
-      `SELECT posts.*
+      `SELECT posts.*, rel.relation_type, rel.evidence
        FROM knowledge_relations rel
        JOIN posts ON posts.id = rel.from_id
        WHERE rel.from_type = 'post'
          AND rel.to_type = 'topic'
          AND rel.to_id = ?
-         AND rel.relation_type = 'mentions'
+         AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
          AND posts.status = 'published'
          AND posts.password IS NULL
          AND posts.is_hidden = 0
          AND posts.deleted_at IS NULL
-       ORDER BY posts.published_at DESC`,
+       ORDER BY
+         CASE rel.relation_type
+           WHEN 'mentions' THEN 0
+           WHEN 'supports' THEN 1
+           WHEN 'contradicts' THEN 2
+           ELSE 3
+         END,
+         posts.published_at DESC`,
     )
     .bind(topicId)
-    .all<Post>()
+    .all<Post & { relation_type: KnowledgeRelationType; evidence: string | null }>()
 
-  return results.map(mapPostWithTags)
+  return results.map((post) => ({
+    ...mapPostWithTags(post),
+    relation_type: normalizeKnowledgeTopicRelationType(post.relation_type),
+    evidence: post.evidence || null,
+  }))
 }
 
 export async function getRelatedPublicTopics(db: Database, topicId: number): Promise<KnowledgeTopicWithTags[]> {
@@ -690,15 +913,15 @@ export async function getRelatedPublicTopics(db: Database, topicId: number): Pro
               count(DISTINCT rel_post.from_id) as post_count
        FROM knowledge_relations rel_current
        JOIN knowledge_relations rel_post
-         ON rel_post.from_type = 'post'
+        ON rel_post.from_type = 'post'
         AND rel_post.from_id = rel_current.from_id
         AND rel_post.to_type = 'topic'
-        AND rel_post.relation_type = 'mentions'
+        AND rel_post.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
        JOIN knowledge_topics related ON related.id = rel_post.to_id
        WHERE rel_current.to_type = 'topic'
          AND rel_current.to_id = ?
          AND rel_current.from_type = 'post'
-         AND rel_current.relation_type = 'mentions'
+         AND rel_current.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
          AND related.id != ?
          AND related.is_public = 1
        GROUP BY related.id
@@ -737,18 +960,25 @@ export async function getPostKnowledgeContext(db: Database, postId: number) {
   const [topics, backlinks] = await Promise.all([
     db
       .prepare(
-        `SELECT topics.*
+        `SELECT topics.*, rel.relation_type, rel.evidence
          FROM knowledge_relations rel
          JOIN knowledge_topics topics ON topics.id = rel.to_id
          WHERE rel.from_type = 'post'
            AND rel.from_id = ?
            AND rel.to_type = 'topic'
-           AND rel.relation_type = 'mentions'
+           AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
            AND topics.is_public = 1
-         ORDER BY topics.title ASC`,
+         ORDER BY
+           CASE rel.relation_type
+             WHEN 'mentions' THEN 0
+             WHEN 'supports' THEN 1
+             WHEN 'contradicts' THEN 2
+             ELSE 3
+           END,
+           topics.title ASC`,
       )
       .bind(postId)
-      .all<KnowledgeTopic>(),
+      .all<KnowledgeTopic & { relation_type: KnowledgeRelationType; evidence: string | null }>(),
     db
       .prepare(
         `SELECT DISTINCT posts.*
@@ -757,12 +987,12 @@ export async function getPostKnowledgeContext(db: Database, postId: number) {
            ON other_rel.to_type = 'topic'
           AND other_rel.to_id = current_rel.to_id
           AND other_rel.from_type = 'post'
-          AND other_rel.relation_type = 'mentions'
+          AND other_rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
          JOIN posts ON posts.id = other_rel.from_id
          WHERE current_rel.from_type = 'post'
            AND current_rel.from_id = ?
            AND current_rel.to_type = 'topic'
-           AND current_rel.relation_type = 'mentions'
+           AND current_rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
            AND posts.id != ?
            AND posts.status = 'published'
            AND posts.password IS NULL
@@ -776,7 +1006,11 @@ export async function getPostKnowledgeContext(db: Database, postId: number) {
   ])
 
   return {
-    topics: topics.results.map(mapTopic),
+    topics: topics.results.map((topic) => ({
+      ...mapTopic(topic),
+      relation_type: normalizeKnowledgeTopicRelationType(topic.relation_type),
+      evidence: topic.evidence || null,
+    })),
     backlinks: backlinks.results.map(mapPostWithTags),
   }
 }
@@ -796,7 +1030,7 @@ export async function searchPublicTopics(db: Database, query: string, limit = 20
          ON rel.to_type = 'topic'
         AND rel.to_id = topics.id
         AND rel.from_type = 'post'
-        AND rel.relation_type = 'mentions'
+        AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
        LEFT JOIN posts
          ON posts.id = rel.from_id
         AND posts.status = 'published'

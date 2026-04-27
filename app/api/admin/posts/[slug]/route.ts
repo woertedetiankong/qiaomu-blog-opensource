@@ -4,6 +4,7 @@ import { invalidatePublicContentCache } from '@/lib/cache'
 import { buildAutoDescription, normalizePostSlug } from '@/lib/post-utils'
 import { enqueueBackgroundJob } from '@/lib/background-jobs'
 import { createKnowledgeIngestSuggestions } from '@/lib/knowledge'
+import { maybeGenerateKnowledgeAutoSuggestions } from '@/lib/knowledge-ai'
 import { getRouteContextWithDb, jsonError, jsonOk, parseJsonBody } from '@/lib/server/route-helpers'
 import type { NextRequest } from 'next/server'
 
@@ -121,16 +122,19 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
       outbound_links,
     }
     if (hasKnowledgeMetadata(knowledgePayload)) {
-      const task = createKnowledgeIngestSuggestions(db, {
-        postId: post.id,
-        postTitle: title || post.title,
-        sourceUrl: source_url,
-        obsidianPath: obsidian_path,
-        frontmatter,
-        wikilinks: Array.isArray(wikilinks) ? wikilinks : [],
-        outboundLinks: Array.isArray(outbound_links) ? outbound_links : [],
-      }).catch((error) => {
-        console.error('Knowledge ingest suggestion failed:', error)
+      const task = (async () => {
+        await createKnowledgeIngestSuggestions(db, {
+          postId: post.id,
+          postTitle: title || post.title,
+          sourceUrl: source_url,
+          obsidianPath: obsidian_path,
+          frontmatter,
+          wikilinks: Array.isArray(wikilinks) ? wikilinks : [],
+          outboundLinks: Array.isArray(outbound_links) ? outbound_links : [],
+        })
+        await maybeGenerateKnowledgeAutoSuggestions({ db, env, postId: post.id })
+      })().catch((error) => {
+        console.error('Knowledge suggestion task failed:', error)
       })
       if (ctx?.waitUntil) {
         ctx.waitUntil(task)

@@ -7,6 +7,7 @@ import remarkGfm from 'remark-gfm'
 import remarkHtml from 'remark-html'
 import { buildAutoDescription, normalizePostSlug } from '@/lib/post-utils'
 import { createKnowledgeIngestSuggestions } from '@/lib/knowledge'
+import { maybeGenerateKnowledgeAutoSuggestions } from '@/lib/knowledge-ai'
 import {
   ensureAuthenticatedRequest,
   getRouteContextWithDb,
@@ -94,18 +95,21 @@ export async function POST(req: NextRequest) {
 
     // 6. 清除缓存
     if (hasKnowledgeMetadata(payload)) {
-      const task = createKnowledgeIngestSuggestions(db, {
-        postId,
-        postTitle: title,
-        sourceUrl: typeof payload.source_url === 'string' ? payload.source_url : undefined,
-        obsidianPath: typeof payload.obsidian_path === 'string' ? payload.obsidian_path : undefined,
-        frontmatter: payload.frontmatter && typeof payload.frontmatter === 'object' && !Array.isArray(payload.frontmatter)
-          ? payload.frontmatter as Record<string, unknown>
-          : undefined,
-        wikilinks: Array.isArray(payload.wikilinks) ? payload.wikilinks.filter((item): item is string => typeof item === 'string') : [],
-        outboundLinks: Array.isArray(payload.outbound_links) ? payload.outbound_links.filter((item): item is string => typeof item === 'string') : [],
-      }).catch((error) => {
-        console.error('Knowledge ingest suggestion failed:', error)
+      const task = (async () => {
+        await createKnowledgeIngestSuggestions(db, {
+          postId,
+          postTitle: title,
+          sourceUrl: typeof payload.source_url === 'string' ? payload.source_url : undefined,
+          obsidianPath: typeof payload.obsidian_path === 'string' ? payload.obsidian_path : undefined,
+          frontmatter: payload.frontmatter && typeof payload.frontmatter === 'object' && !Array.isArray(payload.frontmatter)
+            ? payload.frontmatter as Record<string, unknown>
+            : undefined,
+          wikilinks: Array.isArray(payload.wikilinks) ? payload.wikilinks.filter((item): item is string => typeof item === 'string') : [],
+          outboundLinks: Array.isArray(payload.outbound_links) ? payload.outbound_links.filter((item): item is string => typeof item === 'string') : [],
+        })
+        await maybeGenerateKnowledgeAutoSuggestions({ db, env, postId })
+      })().catch((error) => {
+        console.error('Knowledge suggestion task failed:', error)
       })
       if (ctx?.waitUntil) {
         ctx.waitUntil(task)

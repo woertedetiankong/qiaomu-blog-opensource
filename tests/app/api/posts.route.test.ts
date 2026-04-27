@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   parseJsonBody: vi.fn(),
   invalidatePublicContentCache: vi.fn(),
   enqueueBackgroundJob: vi.fn(),
+  createKnowledgeIngestSuggestions: vi.fn(),
+  maybeGenerateKnowledgeAutoSuggestions: vi.fn(),
   nanoid: vi.fn(() => 'abc123'),
 }))
 
@@ -32,6 +34,14 @@ vi.mock('@/lib/background-jobs', () => ({
   enqueueBackgroundJob: mocks.enqueueBackgroundJob,
 }))
 
+vi.mock('@/lib/knowledge', () => ({
+  createKnowledgeIngestSuggestions: mocks.createKnowledgeIngestSuggestions,
+}))
+
+vi.mock('@/lib/knowledge-ai', () => ({
+  maybeGenerateKnowledgeAutoSuggestions: mocks.maybeGenerateKnowledgeAutoSuggestions,
+}))
+
 vi.mock('nanoid', () => ({
   nanoid: mocks.nanoid,
 }))
@@ -50,6 +60,8 @@ describe('/api/posts route', () => {
     mocks.ensureAuthenticatedRequest.mockResolvedValue(null)
     mocks.invalidatePublicContentCache.mockResolvedValue(undefined)
     mocks.enqueueBackgroundJob.mockResolvedValue(undefined)
+    mocks.createKnowledgeIngestSuggestions.mockResolvedValue(1)
+    mocks.maybeGenerateKnowledgeAutoSuggestions.mockResolvedValue({ skipped: false, created: 1, posts: 1 })
   })
 
   it('creates a post with normalized payload fields and enqueues follow-up jobs', async () => {
@@ -97,6 +109,55 @@ describe('/api/posts route', () => {
         category: 'AI',
       }),
     )
+  })
+
+  it('schedules knowledge ingest and automatic AI suggestions for knowledge metadata payloads', async () => {
+    const waitUntil = vi.fn()
+    mocks.getRouteContextWithDb.mockResolvedValue({
+      ok: true,
+      env: { AI_QUEUE: {} },
+      db: { kind: 'db' },
+      ctx: { waitUntil },
+    })
+    mocks.parseJsonBody.mockResolvedValue({
+      title: '知识花园',
+      content: '正文内容',
+      source_url: 'https://example.com/post',
+      wikilinks: ['LLM Wiki'],
+    })
+    mocks.createPost.mockResolvedValue(77)
+
+    const response = await POST({} as never)
+    const body = await response.json()
+    await waitUntil.mock.calls[0]?.[0]
+
+    expect(body).toEqual(expect.objectContaining({ success: true, id: 77 }))
+    expect(mocks.createKnowledgeIngestSuggestions).toHaveBeenCalledWith(
+      { kind: 'db' },
+      expect.objectContaining({
+        postId: 77,
+        sourceUrl: 'https://example.com/post',
+        wikilinks: ['LLM Wiki'],
+      }),
+    )
+    expect(mocks.maybeGenerateKnowledgeAutoSuggestions).toHaveBeenCalledWith({
+      db: { kind: 'db' },
+      env: { AI_QUEUE: {} },
+      postId: 77,
+    })
+  })
+
+  it('does not schedule knowledge automation without knowledge metadata', async () => {
+    mocks.parseJsonBody.mockResolvedValue({
+      title: '普通文章',
+      content: '正文内容',
+    })
+    mocks.createPost.mockResolvedValue(78)
+
+    await POST({} as never)
+
+    expect(mocks.createKnowledgeIngestSuggestions).not.toHaveBeenCalled()
+    expect(mocks.maybeGenerateKnowledgeAutoSuggestions).not.toHaveBeenCalled()
   })
 
   it('patches a post with fallback description and normalized next slug', async () => {

@@ -5,7 +5,15 @@ import {
   getKnowledgeAdminDashboard,
   ignoreKnowledgeSuggestion,
   runKnowledgeLint,
+  updateKnowledgeSourceVisibility,
+  updateKnowledgeTopic,
+  type KnowledgeSuggestionFilters,
+  type KnowledgeSuggestionType,
 } from '@/lib/knowledge'
+import {
+  generateKnowledgeMaintenanceSuggestions,
+  updateKnowledgeAiSettings,
+} from '@/lib/knowledge-ai'
 import { cookies } from 'next/headers'
 import type { NextRequest } from 'next/server'
 
@@ -15,13 +23,33 @@ async function checkAdmin() {
   return isAdminAuthenticated(token)
 }
 
-export async function GET() {
+const suggestionTypes: KnowledgeSuggestionType[] = [
+  'topic_mention',
+  'source_link',
+  'lint_missing_topic',
+  'lint_orphan_topic',
+  'lint_duplicate_topic',
+]
+
+function parseFilters(req: NextRequest): KnowledgeSuggestionFilters {
+  const type = req.nextUrl.searchParams.get('type') || 'all'
+  const postId = Number(req.nextUrl.searchParams.get('postId') || 0)
+  const source = req.nextUrl.searchParams.get('source') === 'obsidian' ? 'obsidian' : 'all'
+
+  return {
+    type: suggestionTypes.includes(type as KnowledgeSuggestionType) ? type as KnowledgeSuggestionType : 'all',
+    postId: postId > 0 ? postId : undefined,
+    source,
+  }
+}
+
+export async function GET(req: NextRequest) {
   if (!(await checkAdmin())) return jsonError('Unauthorized', 401)
 
   const route = await getRouteEnvWithDb('DB unavailable')
   if (!route.ok) return route.response
 
-  return jsonOk(await getKnowledgeAdminDashboard(route.db))
+  return jsonOk(await getKnowledgeAdminDashboard(route.db, parseFilters(req)))
 }
 
 export async function POST(req: NextRequest) {
@@ -31,14 +59,90 @@ export async function POST(req: NextRequest) {
   if (!route.ok) return route.response
 
   const body = await parseJsonBody<{
-    action?: 'approve' | 'ignore' | 'lint'
+    action?:
+      | 'approve'
+      | 'ignore'
+      | 'lint'
+      | 'update_topic'
+      | 'update_source_visibility'
+      | 'update_ai_settings'
+      | 'generate_ai_suggestions'
     id?: number
     payload?: Record<string, unknown>
+    visibility?: 'private' | 'public'
+    profileId?: number | null
+    autoEnabled?: boolean
+    autoDailyLimit?: number
+    autoRetryCount?: number
+    postId?: number
+    limit?: number
   }>(req)
 
   if (body.action === 'lint') {
     const created = await runKnowledgeLint(route.db)
     return jsonOk({ success: true, created })
+  }
+
+  if (body.action === 'update_ai_settings') {
+    try {
+      const profileId = Number(body.profileId || 0)
+      await updateKnowledgeAiSettings(
+        route.db,
+        profileId > 0 ? profileId : null,
+        {
+          autoEnabled: Boolean(body.autoEnabled),
+          autoDailyLimit: Number(body.autoDailyLimit || 20),
+          autoRetryCount: Number(body.autoRetryCount || 1),
+        },
+        route.env,
+      )
+      return jsonOk({ success: true })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'AI settings update failed', 400)
+    }
+  }
+
+  if (body.action === 'generate_ai_suggestions') {
+    try {
+      const result = await generateKnowledgeMaintenanceSuggestions({
+        db: route.db,
+        env: route.env,
+        postId: Number(body.postId || 0) || undefined,
+        limit: Number(body.limit || 5),
+      })
+      return jsonOk({ success: true, ...result })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'AI suggestion generation failed', 400)
+    }
+  }
+
+  if (body.action === 'update_topic') {
+    const payload = body.payload || {}
+    try {
+      await updateKnowledgeTopic(route.db, {
+        id: Number(payload.id || body.id || 0),
+        title: typeof payload.title === 'string' ? payload.title : '',
+        slug: typeof payload.slug === 'string' ? payload.slug : '',
+        summary: typeof payload.summary === 'string' ? payload.summary : null,
+        tags: Array.isArray(payload.tags) ? payload.tags.filter((tag): tag is string => typeof tag === 'string') : [],
+        isPublic: Boolean(payload.isPublic),
+      })
+      return jsonOk({ success: true })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'Topic update failed', 400)
+    }
+  }
+
+  if (body.action === 'update_source_visibility') {
+    if (body.visibility !== 'private' && body.visibility !== 'public') {
+      return jsonError('Invalid source visibility', 400)
+    }
+    try {
+      await updateKnowledgeSourceVisibility(route.db, Number(body.id || 0), body.visibility)
+      return jsonOk({ success: true })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'Source update failed', 400)
+    }
   }
 
   const id = Number(body.id || 0)
