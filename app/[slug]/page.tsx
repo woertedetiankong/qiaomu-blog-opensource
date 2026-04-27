@@ -11,6 +11,7 @@ import { DownloadMarkdown } from '@/components/DownloadMarkdown'
 import { TwitterEmbedsEnhancer } from '@/components/TwitterEmbedsEnhancer'
 import { getSiteHeaderData } from '@/lib/site'
 import { getRelatedPosts } from '@/lib/related-content'
+import { getPostKnowledgeContext } from '@/lib/knowledge'
 import { getPublicContentCacheNamespace } from '@/lib/cache'
 import { getSiteUrl } from '@/lib/site-config'
 
@@ -179,6 +180,9 @@ export default async function PostPage({
   const related = !post.password
     ? await getRelatedPosts(db, env, post, 3).catch(() => ({ strategy: 'fts' as const, source: 'rules' as const, results: [] }))
     : { strategy: 'fts' as const, source: 'rules' as const, results: [] }
+  const knowledge = !post.password
+    ? await getPostKnowledgeContext(db, post.id).catch(() => ({ topics: [], backlinks: [] }))
+    : { topics: [], backlinks: [] }
   const contentContainerId = `post-content-${post.slug}`
 
   return (
@@ -286,6 +290,51 @@ export default async function PostPage({
               dangerouslySetInnerHTML={{ __html: post.html }}
             />
             <TwitterEmbedsEnhancer containerId={contentContainerId} html={post.html} />
+
+            {(knowledge.topics.length > 0 || knowledge.backlinks.length > 0) && (
+              <section className="mt-12 border-t border-[var(--editor-line)] pt-8">
+                {knowledge.topics.length > 0 && (
+                  <div>
+                    <h2 className="text-lg sm:text-xl font-semibold text-[var(--editor-ink)]">相关主题</h2>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      {knowledge.topics.map((topic) => (
+                        <Link
+                          key={topic.slug}
+                          href={`/topics/${topic.slug}`}
+                          className="rounded-full border border-[var(--editor-accent)]/15 bg-[var(--editor-accent)]/8 px-3 py-1.5 text-sm text-[var(--editor-accent)] transition hover:bg-[var(--editor-accent)]/12"
+                        >
+                          {topic.title}
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {knowledge.backlinks.length > 0 && (
+                  <div className={knowledge.topics.length > 0 ? 'mt-8' : ''}>
+                    <h2 className="text-lg sm:text-xl font-semibold text-[var(--editor-ink)]">反向链接</h2>
+                    <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                      {knowledge.backlinks.map((item) => (
+                        <Link
+                          key={item.slug}
+                          href={`/${item.slug}`}
+                          className="rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)]/55 p-4 transition hover:border-[var(--editor-accent)]/35 hover:bg-[var(--editor-panel)]"
+                        >
+                          <h3 className="text-sm font-semibold leading-snug text-[var(--editor-ink)] hover:text-[var(--editor-accent)]">
+                            {item.title}
+                          </h3>
+                          {item.description && (
+                            <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--editor-muted)]">
+                              {item.description}
+                            </p>
+                          )}
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
 
             {related.results.length > 0 && (
               <section className="mt-14 sm:mt-16 border-t border-[var(--editor-line)] pt-8 sm:pt-10">

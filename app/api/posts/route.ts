@@ -6,6 +6,7 @@ import { remark } from 'remark'
 import remarkGfm from 'remark-gfm'
 import remarkHtml from 'remark-html'
 import { buildAutoDescription, normalizePostSlug } from '@/lib/post-utils'
+import { createKnowledgeIngestSuggestions } from '@/lib/knowledge'
 import {
   ensureAuthenticatedRequest,
   getRouteContextWithDb,
@@ -14,6 +15,16 @@ import {
   parseJsonBody,
 } from '@/lib/server/route-helpers'
 import type { NextRequest } from 'next/server'
+
+function hasKnowledgeMetadata(payload: Record<string, unknown>): boolean {
+  return Boolean(
+    (typeof payload.source_url === 'string' && payload.source_url.trim()) ||
+    (typeof payload.obsidian_path === 'string' && payload.obsidian_path.trim()) ||
+    (payload.frontmatter && typeof payload.frontmatter === 'object' && !Array.isArray(payload.frontmatter)) ||
+    (Array.isArray(payload.wikilinks) && payload.wikilinks.length > 0) ||
+    (Array.isArray(payload.outbound_links) && payload.outbound_links.length > 0)
+  )
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -82,6 +93,27 @@ export async function POST(req: NextRequest) {
     })
 
     // 6. 清除缓存
+    if (hasKnowledgeMetadata(payload)) {
+      const task = createKnowledgeIngestSuggestions(db, {
+        postId,
+        postTitle: title,
+        sourceUrl: typeof payload.source_url === 'string' ? payload.source_url : undefined,
+        obsidianPath: typeof payload.obsidian_path === 'string' ? payload.obsidian_path : undefined,
+        frontmatter: payload.frontmatter && typeof payload.frontmatter === 'object' && !Array.isArray(payload.frontmatter)
+          ? payload.frontmatter as Record<string, unknown>
+          : undefined,
+        wikilinks: Array.isArray(payload.wikilinks) ? payload.wikilinks.filter((item): item is string => typeof item === 'string') : [],
+        outboundLinks: Array.isArray(payload.outbound_links) ? payload.outbound_links.filter((item): item is string => typeof item === 'string') : [],
+      }).catch((error) => {
+        console.error('Knowledge ingest suggestion failed:', error)
+      })
+      if (ctx?.waitUntil) {
+        ctx.waitUntil(task)
+      } else {
+        await task
+      }
+    }
+
     await invalidatePublicContentCache(env)
 
     await enqueueBackgroundJob(

@@ -11,6 +11,7 @@ import {
   QmblogSettingTab,
 } from "./settings";
 import { PublishModal, PublishOptions, PublishResult } from "./publish-modal";
+import { buildKnowledgePublishMeta, KnowledgePublishMeta } from "./knowledge-meta";
 
 // Media file extensions
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"];
@@ -192,6 +193,7 @@ export default class QmblogPublisher extends Plugin {
     onProgress("正在准备文件...");
 
     // 1. Strip YAML frontmatter from content for publishing
+    const knowledgeMeta = buildKnowledgePublishMeta(content);
     const bodyContent = this.stripFrontmatter(content);
 
     // 2. Collect all media references (local + remote)
@@ -277,7 +279,11 @@ export default class QmblogPublisher extends Plugin {
       options.title,
       processedContent,
       options.status,
-      options.category
+      options.category,
+      {
+        ...knowledgeMeta,
+        obsidian_path: file.path,
+      }
     );
 
     if (postResult.success) {
@@ -622,15 +628,26 @@ export default class QmblogPublisher extends Plugin {
     title: string,
     content: string,
     status: "draft" | "published" = "draft",
-    category: string = ""
+    category: string = "",
+    knowledgeMeta?: KnowledgePublishMeta & { obsidian_path?: string }
   ): Promise<PostResult> {
-    const payload: Record<string, string> = {
+    const payload: Record<string, unknown> = {
       title,
       content,
       status,
     };
     if (category) {
       payload.category = category;
+    }
+    if (knowledgeMeta) {
+      payload.frontmatter = knowledgeMeta.frontmatter;
+      payload.wikilinks = knowledgeMeta.wikilinks;
+      payload.outbound_links = knowledgeMeta.outbound_links;
+      payload.obsidian_path = knowledgeMeta.obsidian_path || "";
+      const sourceUrl = knowledgeMeta.frontmatter.source_url || knowledgeMeta.frontmatter.sourceUrl || knowledgeMeta.frontmatter.source || knowledgeMeta.frontmatter.url;
+      if (typeof sourceUrl === "string") {
+        payload.source_url = sourceUrl;
+      }
     }
 
     const response = await requestUrl({

@@ -1,0 +1,816 @@
+import { ensureSchema, type Database } from '@/lib/repositories/schema'
+import { mapPostWithTags } from '@/lib/repositories/post-mappers'
+import type { Post, PostWithTags } from '@/lib/repositories/types'
+
+export type KnowledgeRelationType = 'mentions' | 'source_of' | 'supports' | 'contradicts' | 'related'
+export type KnowledgeSuggestionStatus = 'pending' | 'approved' | 'ignored'
+export type KnowledgeSuggestionType = 'topic_mention' | 'source_link' | 'lint_missing_topic' | 'lint_orphan_topic' | 'lint_duplicate_topic'
+
+export interface KnowledgeTopic {
+  id: number
+  slug: string
+  title: string
+  summary: string | null
+  tags: string | null
+  is_public: number
+  created_at: number
+  updated_at: number
+  post_count?: number
+}
+
+export interface KnowledgeTopicWithTags extends Omit<KnowledgeTopic, 'tags'> {
+  tags: string[]
+}
+
+export interface KnowledgeSuggestion {
+  id: number
+  post_id: number | null
+  type: KnowledgeSuggestionType
+  payload: string
+  status: KnowledgeSuggestionStatus
+  dedupe_key: string
+  created_at: number
+  updated_at: number
+}
+
+export interface KnowledgeSuggestionView extends Omit<KnowledgeSuggestion, 'payload'> {
+  payload: Record<string, unknown>
+}
+
+export interface KnowledgeEvent {
+  id: number
+  event_type: string
+  target_type: string | null
+  target_id: number | null
+  payload: string | null
+  created_at: number
+}
+
+export interface KnowledgeSource {
+  id: number
+  post_id: number | null
+  url: string | null
+  title: string | null
+  obsidian_path: string | null
+  visibility: 'private' | 'public'
+  frontmatter: string | null
+  outbound_links: string | null
+  created_at: number
+}
+
+type KnowledgeIngestInput = {
+  postId: number
+  postTitle: string
+  sourceUrl?: string
+  obsidianPath?: string
+  frontmatter?: Record<string, unknown>
+  wikilinks?: string[]
+  outboundLinks?: string[]
+}
+
+type ApproveSuggestionInput = {
+  id: number
+  payload?: Record<string, unknown>
+}
+
+let knowledgeSchemaInitialized = false
+
+function readJsonObject(value: string | null | undefined): Record<string, unknown> {
+  if (!value) return {}
+  try {
+    const parsed = JSON.parse(value)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+function readJsonArray(value: string | null | undefined): string[] {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value)
+    return Array.isArray(parsed) ? normalizeStringArray(parsed) : []
+  } catch {
+    return []
+  }
+}
+
+function normalizeStringArray(value: unknown, limit = 40): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const normalized = item.trim().replace(/\s+/g, ' ')
+    if (!normalized || seen.has(normalized)) continue
+    seen.add(normalized)
+    result.push(normalized)
+    if (result.length >= limit) break
+  }
+  return result
+}
+
+function normalizeUrl(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : ''
+  } catch {
+    return ''
+  }
+}
+
+function stableHash(value: string): string {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+export function buildKnowledgeSlug(title: string): string {
+  const base = title
+    .trim()
+    .toLowerCase()
+    .replace(/['"]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-|-$/g, '')
+
+  return base || `topic-${stableHash(title.trim())}`
+}
+
+function mapTopic(row: KnowledgeTopic): KnowledgeTopicWithTags {
+  return {
+    ...row,
+    tags: readJsonArray(row.tags),
+  }
+}
+
+function suggestionPayload(row: KnowledgeSuggestion): KnowledgeSuggestionView {
+  return {
+    ...row,
+    payload: readJsonObject(row.payload),
+  }
+}
+
+async function insertKnowledgeEvent(
+  db: Database,
+  eventType: string,
+  targetType: string | null,
+  targetId: number | null,
+  payload?: Record<string, unknown>,
+) {
+  await db
+    .prepare(
+      `INSERT INTO knowledge_events (event_type, target_type, target_id, payload)
+       VALUES (?, ?, ?, ?)`,
+    )
+    .bind(eventType, targetType, targetId, payload ? JSON.stringify(payload) : null)
+    .run()
+}
+
+export async function ensureKnowledgeSchema(db: Database) {
+  await ensureSchema(db)
+  if (knowledgeSchemaInitialized) return
+
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS knowledge_sources (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER,
+      url TEXT,
+      title TEXT,
+      obsidian_path TEXT,
+      visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private', 'public')),
+      frontmatter TEXT,
+      outbound_links TEXT,
+      created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_sources_post ON knowledge_sources(post_id)',
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_sources_url ON knowledge_sources(url)',
+    `CREATE TABLE IF NOT EXISTS knowledge_topics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT UNIQUE NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT,
+        tags TEXT,
+        is_public INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+        updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+      )`,
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_topics_public ON knowledge_topics(is_public, updated_at DESC)',
+    `CREATE TABLE IF NOT EXISTS knowledge_relations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        from_type TEXT NOT NULL CHECK(from_type IN ('post', 'topic', 'source')),
+        from_id INTEGER NOT NULL,
+        to_type TEXT NOT NULL CHECK(to_type IN ('post', 'topic', 'source')),
+        to_id INTEGER NOT NULL,
+        relation_type TEXT NOT NULL CHECK(relation_type IN ('mentions', 'source_of', 'supports', 'contradicts', 'related')),
+        evidence TEXT,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+        UNIQUE(from_type, from_id, to_type, to_id, relation_type)
+      )`,
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_relations_from ON knowledge_relations(from_type, from_id)',
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_relations_to ON knowledge_relations(to_type, to_id)',
+    `CREATE TABLE IF NOT EXISTS knowledge_suggestions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        post_id INTEGER,
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'ignored')),
+        dedupe_key TEXT NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+        updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+      )`,
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_suggestions_status ON knowledge_suggestions(status, created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_suggestions_dedupe ON knowledge_suggestions(dedupe_key, status)',
+    `CREATE TABLE IF NOT EXISTS knowledge_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        target_type TEXT,
+        target_id INTEGER,
+        payload TEXT,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+      )`,
+    'CREATE INDEX IF NOT EXISTS idx_knowledge_events_created ON knowledge_events(created_at DESC)',
+  ]
+
+  for (const sql of statements) {
+    await db.prepare(sql).run()
+  }
+
+  knowledgeSchemaInitialized = true
+}
+
+async function insertSuggestionIfMissing(
+  db: Database,
+  postId: number | null,
+  type: KnowledgeSuggestionType,
+  dedupeKey: string,
+  payload: Record<string, unknown>,
+) {
+  const existing = await db
+    .prepare(
+      `SELECT id FROM knowledge_suggestions
+       WHERE dedupe_key = ? AND status = 'pending'
+       LIMIT 1`,
+    )
+    .bind(dedupeKey)
+    .first<{ id: number }>()
+
+  if (existing) return existing.id
+
+  const result = await db
+    .prepare(
+      `INSERT INTO knowledge_suggestions (post_id, type, payload, dedupe_key)
+       VALUES (?, ?, ?, ?)`,
+    )
+    .bind(postId, type, JSON.stringify(payload), dedupeKey)
+    .run()
+
+  return result.meta.last_row_id
+}
+
+async function upsertKnowledgeSource(db: Database, input: KnowledgeIngestInput): Promise<number | null> {
+  const sourceUrl = normalizeUrl(input.sourceUrl)
+  const obsidianPath = input.obsidianPath?.trim() || ''
+  const outboundLinks = normalizeStringArray(input.outboundLinks, 80)
+  const frontmatter = input.frontmatter && typeof input.frontmatter === 'object' ? input.frontmatter : {}
+
+  if (!sourceUrl && !obsidianPath && outboundLinks.length === 0 && Object.keys(frontmatter).length === 0) {
+    return null
+  }
+
+  const existing = await db
+    .prepare(
+      `SELECT id FROM knowledge_sources
+       WHERE post_id = ?
+         AND coalesce(url, '') = ?
+         AND coalesce(obsidian_path, '') = ?
+       LIMIT 1`,
+    )
+    .bind(input.postId, sourceUrl, obsidianPath)
+    .first<{ id: number }>()
+
+  if (existing) {
+    await db
+      .prepare(
+        `UPDATE knowledge_sources
+         SET title = ?, frontmatter = ?, outbound_links = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        input.postTitle,
+        JSON.stringify(frontmatter),
+        JSON.stringify(outboundLinks),
+        existing.id,
+      )
+      .run()
+    return existing.id
+  }
+
+  const result = await db
+    .prepare(
+      `INSERT INTO knowledge_sources
+        (post_id, url, title, obsidian_path, visibility, frontmatter, outbound_links)
+       VALUES (?, ?, ?, ?, 'private', ?, ?)`,
+    )
+    .bind(
+      input.postId,
+      sourceUrl || null,
+      input.postTitle,
+      obsidianPath || null,
+      JSON.stringify(frontmatter),
+      JSON.stringify(outboundLinks),
+    )
+    .run()
+
+  return result.meta.last_row_id
+}
+
+export async function createKnowledgeIngestSuggestions(db: Database, input: KnowledgeIngestInput) {
+  await ensureKnowledgeSchema(db)
+
+  const sourceId = await upsertKnowledgeSource(db, input)
+  const wikilinks = normalizeStringArray(input.wikilinks, 40)
+  const outboundLinks = normalizeStringArray(input.outboundLinks, 80)
+  const frontmatter = input.frontmatter && typeof input.frontmatter === 'object' ? input.frontmatter : {}
+
+  let created = 0
+
+  if (sourceId) {
+    await insertSuggestionIfMissing(
+      db,
+      input.postId,
+      'source_link',
+      `source:${sourceId}:post:${input.postId}`,
+      {
+        sourceId,
+        postId: input.postId,
+        postTitle: input.postTitle,
+        sourceUrl: normalizeUrl(input.sourceUrl),
+        obsidianPath: input.obsidianPath?.trim() || '',
+        outboundLinks,
+      },
+    )
+    created += 1
+  }
+
+  for (const title of wikilinks) {
+    const topicSlug = buildKnowledgeSlug(title)
+    await insertSuggestionIfMissing(
+      db,
+      input.postId,
+      'topic_mention',
+      `topic:${topicSlug}:post:${input.postId}`,
+      {
+        topicTitle: title,
+        topicSlug,
+        postId: input.postId,
+        postTitle: input.postTitle,
+        summary: '',
+        tags: [],
+      },
+    )
+    created += 1
+  }
+
+  if (sourceId || wikilinks.length > 0 || Object.keys(frontmatter).length > 0) {
+    await insertKnowledgeEvent(db, 'ingest', 'post', input.postId, {
+      postTitle: input.postTitle,
+      sourceId,
+      wikilinks,
+      sourceUrl: normalizeUrl(input.sourceUrl),
+      obsidianPath: input.obsidianPath?.trim() || '',
+    })
+  }
+
+  return created
+}
+
+async function approveTopicSuggestion(
+  db: Database,
+  suggestion: KnowledgeSuggestionView,
+  overridePayload?: Record<string, unknown>,
+) {
+  const payload = {
+    ...suggestion.payload,
+    ...(overridePayload || {}),
+  }
+
+  const topicTitle = typeof payload.topicTitle === 'string' ? payload.topicTitle.trim() : ''
+  const topicSlug = typeof payload.topicSlug === 'string' ? buildKnowledgeSlug(payload.topicSlug) : buildKnowledgeSlug(topicTitle)
+  const summary = typeof payload.summary === 'string' ? payload.summary.trim() : ''
+  const tags = normalizeStringArray(payload.tags, 12)
+  const postId = Number(payload.postId || suggestion.post_id || 0)
+
+  if (!topicTitle || !topicSlug || !postId) {
+    throw new Error('Invalid topic suggestion payload')
+  }
+
+  await db
+    .prepare(
+      `INSERT INTO knowledge_topics (slug, title, summary, tags, is_public)
+       VALUES (?, ?, ?, ?, 1)
+       ON CONFLICT(slug) DO UPDATE SET
+         title = excluded.title,
+         summary = CASE WHEN excluded.summary IS NOT NULL AND excluded.summary != '' THEN excluded.summary ELSE knowledge_topics.summary END,
+         tags = CASE WHEN excluded.tags IS NOT NULL AND excluded.tags != '[]' THEN excluded.tags ELSE knowledge_topics.tags END,
+         updated_at = strftime('%s', 'now')`,
+    )
+    .bind(topicSlug, topicTitle, summary || null, JSON.stringify(tags),)
+    .run()
+
+  const topic = await db
+    .prepare('SELECT id FROM knowledge_topics WHERE slug = ?')
+    .bind(topicSlug)
+    .first<{ id: number }>()
+
+  if (!topic) throw new Error('Topic was not created')
+
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO knowledge_relations
+        (from_type, from_id, to_type, to_id, relation_type, evidence)
+       VALUES ('post', ?, 'topic', ?, 'mentions', ?)`,
+    )
+    .bind(postId, topic.id, typeof payload.evidence === 'string' ? payload.evidence : null)
+    .run()
+
+  await insertKnowledgeEvent(db, 'approve_topic', 'topic', topic.id, {
+    suggestionId: suggestion.id,
+    postId,
+    topicTitle,
+    topicSlug,
+  })
+}
+
+async function approveSourceSuggestion(db: Database, suggestion: KnowledgeSuggestionView) {
+  const sourceId = Number(suggestion.payload.sourceId || 0)
+  const postId = Number(suggestion.payload.postId || suggestion.post_id || 0)
+  if (!sourceId || !postId) throw new Error('Invalid source suggestion payload')
+
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO knowledge_relations
+        (from_type, from_id, to_type, to_id, relation_type, evidence)
+       VALUES ('source', ?, 'post', ?, 'source_of', ?)`,
+    )
+    .bind(sourceId, postId, typeof suggestion.payload.sourceUrl === 'string' ? suggestion.payload.sourceUrl : null)
+    .run()
+
+  await insertKnowledgeEvent(db, 'approve_source', 'source', sourceId, {
+    suggestionId: suggestion.id,
+    postId,
+  })
+}
+
+export async function approveKnowledgeSuggestion(db: Database, input: ApproveSuggestionInput) {
+  await ensureKnowledgeSchema(db)
+
+  const row = await db
+    .prepare("SELECT * FROM knowledge_suggestions WHERE id = ? AND status = 'pending'")
+    .bind(input.id)
+    .first<KnowledgeSuggestion>()
+
+  if (!row) throw new Error('Suggestion not found')
+  const suggestion = suggestionPayload(row)
+
+  if (suggestion.type === 'topic_mention' || suggestion.type === 'lint_missing_topic') {
+    await approveTopicSuggestion(db, suggestion, input.payload)
+  } else if (suggestion.type === 'source_link') {
+    await approveSourceSuggestion(db, suggestion)
+  } else {
+    await insertKnowledgeEvent(db, 'approve_lint', null, null, {
+      suggestionId: suggestion.id,
+      type: suggestion.type,
+      payload: suggestion.payload,
+    })
+  }
+
+  await db
+    .prepare("UPDATE knowledge_suggestions SET status = 'approved', updated_at = strftime('%s', 'now') WHERE id = ?")
+    .bind(input.id)
+    .run()
+}
+
+export async function ignoreKnowledgeSuggestion(db: Database, id: number) {
+  await ensureKnowledgeSchema(db)
+  await db
+    .prepare("UPDATE knowledge_suggestions SET status = 'ignored', updated_at = strftime('%s', 'now') WHERE id = ?")
+    .bind(id)
+    .run()
+  await insertKnowledgeEvent(db, 'ignore_suggestion', 'suggestion', id)
+}
+
+export async function runKnowledgeLint(db: Database): Promise<number> {
+  await ensureKnowledgeSchema(db)
+
+  const postRows = await db
+    .prepare(
+      `SELECT posts.id, posts.title, posts.slug
+       FROM posts
+       LEFT JOIN knowledge_relations rel
+         ON rel.from_type = 'post'
+        AND rel.from_id = posts.id
+        AND rel.to_type = 'topic'
+        AND rel.relation_type = 'mentions'
+       WHERE posts.status = 'published'
+         AND posts.password IS NULL
+         AND posts.is_hidden = 0
+         AND posts.deleted_at IS NULL
+       GROUP BY posts.id
+       HAVING count(rel.id) = 0
+       ORDER BY posts.published_at DESC
+       LIMIT 50`,
+    )
+    .all<{ id: number; title: string; slug: string }>()
+
+  let created = 0
+  for (const post of postRows.results) {
+    const topicTitle = post.title
+    const topicSlug = buildKnowledgeSlug(topicTitle)
+    await insertSuggestionIfMissing(
+      db,
+      post.id,
+      'lint_missing_topic',
+      `lint:missing-topic:post:${post.id}`,
+      {
+        postId: post.id,
+        postTitle: post.title,
+        postSlug: post.slug,
+        topicTitle,
+        topicSlug,
+        summary: '',
+        tags: [],
+      },
+    )
+    created += 1
+  }
+
+  const orphanTopics = await db
+    .prepare(
+      `SELECT topics.id, topics.title, topics.slug
+       FROM knowledge_topics topics
+       LEFT JOIN knowledge_relations rel
+         ON rel.to_type = 'topic'
+        AND rel.to_id = topics.id
+       WHERE topics.is_public = 1
+       GROUP BY topics.id
+       HAVING count(rel.id) = 0
+       LIMIT 50`,
+    )
+    .all<{ id: number; title: string; slug: string }>()
+
+  for (const topic of orphanTopics.results) {
+    await insertSuggestionIfMissing(
+      db,
+      null,
+      'lint_orphan_topic',
+      `lint:orphan-topic:${topic.id}`,
+      topic,
+    )
+    created += 1
+  }
+
+  await insertKnowledgeEvent(db, 'lint', null, null, { created })
+  return created
+}
+
+export async function getKnowledgeAdminDashboard(db: Database) {
+  await ensureKnowledgeSchema(db)
+
+  const [suggestions, events, stats] = await Promise.all([
+    db
+      .prepare(
+        `SELECT * FROM knowledge_suggestions
+         WHERE status = 'pending'
+         ORDER BY created_at ASC
+         LIMIT 100`,
+      )
+      .all<KnowledgeSuggestion>(),
+    db
+      .prepare(
+        `SELECT * FROM knowledge_events
+         ORDER BY created_at DESC
+         LIMIT 30`,
+      )
+      .all<KnowledgeEvent>(),
+    Promise.all([
+      db.prepare('SELECT count(*) as count FROM knowledge_topics').first<{ count: number }>(),
+      db.prepare("SELECT count(*) as count FROM knowledge_suggestions WHERE status = 'pending'").first<{ count: number }>(),
+      db.prepare('SELECT count(*) as count FROM knowledge_sources').first<{ count: number }>(),
+      db.prepare('SELECT count(*) as count FROM knowledge_relations').first<{ count: number }>(),
+    ]),
+  ])
+
+  return {
+    suggestions: suggestions.results.map(suggestionPayload),
+    events: events.results.map((event) => ({
+      ...event,
+      payload: readJsonObject(event.payload),
+    })),
+    stats: {
+      topics: stats[0]?.count || 0,
+      pending: stats[1]?.count || 0,
+      sources: stats[2]?.count || 0,
+      relations: stats[3]?.count || 0,
+    },
+  }
+}
+
+export async function getPublicTopics(db: Database): Promise<KnowledgeTopicWithTags[]> {
+  await ensureKnowledgeSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT topics.*,
+              count(DISTINCT posts.id) as post_count
+       FROM knowledge_topics topics
+       LEFT JOIN knowledge_relations rel
+         ON rel.to_type = 'topic'
+        AND rel.to_id = topics.id
+        AND rel.from_type = 'post'
+        AND rel.relation_type = 'mentions'
+       LEFT JOIN posts
+         ON posts.id = rel.from_id
+        AND posts.status = 'published'
+        AND posts.password IS NULL
+        AND posts.is_hidden = 0
+        AND posts.deleted_at IS NULL
+       WHERE topics.is_public = 1
+       GROUP BY topics.id
+       ORDER BY post_count DESC, topics.updated_at DESC`,
+    )
+    .all<KnowledgeTopic>()
+
+  return results.map(mapTopic)
+}
+
+export async function getPublicTopicBySlug(db: Database, slug: string): Promise<KnowledgeTopicWithTags | null> {
+  await ensureKnowledgeSchema(db)
+  const topic = await db
+    .prepare("SELECT * FROM knowledge_topics WHERE slug = ? AND is_public = 1")
+    .bind(slug)
+    .first<KnowledgeTopic>()
+
+  return topic ? mapTopic(topic) : null
+}
+
+export async function getPublicTopicPosts(db: Database, topicId: number): Promise<PostWithTags[]> {
+  await ensureKnowledgeSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT posts.*
+       FROM knowledge_relations rel
+       JOIN posts ON posts.id = rel.from_id
+       WHERE rel.from_type = 'post'
+         AND rel.to_type = 'topic'
+         AND rel.to_id = ?
+         AND rel.relation_type = 'mentions'
+         AND posts.status = 'published'
+         AND posts.password IS NULL
+         AND posts.is_hidden = 0
+         AND posts.deleted_at IS NULL
+       ORDER BY posts.published_at DESC`,
+    )
+    .bind(topicId)
+    .all<Post>()
+
+  return results.map(mapPostWithTags)
+}
+
+export async function getRelatedPublicTopics(db: Database, topicId: number): Promise<KnowledgeTopicWithTags[]> {
+  await ensureKnowledgeSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT related.*,
+              count(DISTINCT rel_post.from_id) as post_count
+       FROM knowledge_relations rel_current
+       JOIN knowledge_relations rel_post
+         ON rel_post.from_type = 'post'
+        AND rel_post.from_id = rel_current.from_id
+        AND rel_post.to_type = 'topic'
+        AND rel_post.relation_type = 'mentions'
+       JOIN knowledge_topics related ON related.id = rel_post.to_id
+       WHERE rel_current.to_type = 'topic'
+         AND rel_current.to_id = ?
+         AND rel_current.from_type = 'post'
+         AND rel_current.relation_type = 'mentions'
+         AND related.id != ?
+         AND related.is_public = 1
+       GROUP BY related.id
+       ORDER BY post_count DESC, related.updated_at DESC
+       LIMIT 12`,
+    )
+    .bind(topicId, topicId)
+    .all<KnowledgeTopic>()
+
+  return results.map(mapTopic)
+}
+
+export async function getTopicPublicSources(db: Database, topicId: number): Promise<KnowledgeSource[]> {
+  await ensureKnowledgeSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT sources.*
+       FROM knowledge_relations topic_rel
+       JOIN knowledge_sources sources ON sources.post_id = topic_rel.from_id
+       WHERE topic_rel.to_type = 'topic'
+         AND topic_rel.to_id = ?
+         AND topic_rel.from_type = 'post'
+         AND sources.visibility = 'public'
+       ORDER BY sources.created_at DESC
+       LIMIT 20`,
+    )
+    .bind(topicId)
+    .all<KnowledgeSource>()
+
+  return results
+}
+
+export async function getPostKnowledgeContext(db: Database, postId: number) {
+  await ensureKnowledgeSchema(db)
+
+  const [topics, backlinks] = await Promise.all([
+    db
+      .prepare(
+        `SELECT topics.*
+         FROM knowledge_relations rel
+         JOIN knowledge_topics topics ON topics.id = rel.to_id
+         WHERE rel.from_type = 'post'
+           AND rel.from_id = ?
+           AND rel.to_type = 'topic'
+           AND rel.relation_type = 'mentions'
+           AND topics.is_public = 1
+         ORDER BY topics.title ASC`,
+      )
+      .bind(postId)
+      .all<KnowledgeTopic>(),
+    db
+      .prepare(
+        `SELECT DISTINCT posts.*
+         FROM knowledge_relations current_rel
+         JOIN knowledge_relations other_rel
+           ON other_rel.to_type = 'topic'
+          AND other_rel.to_id = current_rel.to_id
+          AND other_rel.from_type = 'post'
+          AND other_rel.relation_type = 'mentions'
+         JOIN posts ON posts.id = other_rel.from_id
+         WHERE current_rel.from_type = 'post'
+           AND current_rel.from_id = ?
+           AND current_rel.to_type = 'topic'
+           AND current_rel.relation_type = 'mentions'
+           AND posts.id != ?
+           AND posts.status = 'published'
+           AND posts.password IS NULL
+           AND posts.is_hidden = 0
+           AND posts.deleted_at IS NULL
+         ORDER BY posts.published_at DESC
+         LIMIT 8`,
+      )
+      .bind(postId, postId)
+      .all<Post>(),
+  ])
+
+  return {
+    topics: topics.results.map(mapTopic),
+    backlinks: backlinks.results.map(mapPostWithTags),
+  }
+}
+
+export async function searchPublicTopics(db: Database, query: string, limit = 20): Promise<KnowledgeTopicWithTags[]> {
+  await ensureKnowledgeSchema(db)
+  const trimmed = query.trim()
+  if (!trimmed) return []
+
+  const pattern = `%${trimmed}%`
+  const { results } = await db
+    .prepare(
+      `SELECT topics.*,
+              count(DISTINCT posts.id) as post_count
+       FROM knowledge_topics topics
+       LEFT JOIN knowledge_relations rel
+         ON rel.to_type = 'topic'
+        AND rel.to_id = topics.id
+        AND rel.from_type = 'post'
+        AND rel.relation_type = 'mentions'
+       LEFT JOIN posts
+         ON posts.id = rel.from_id
+        AND posts.status = 'published'
+        AND posts.password IS NULL
+        AND posts.is_hidden = 0
+        AND posts.deleted_at IS NULL
+       WHERE topics.is_public = 1
+         AND (topics.title LIKE ? OR topics.summary LIKE ? OR topics.tags LIKE ?)
+       GROUP BY topics.id
+       ORDER BY post_count DESC, topics.updated_at DESC
+       LIMIT ?`,
+    )
+    .bind(pattern, pattern, pattern, limit)
+    .all<KnowledgeTopic>()
+
+  return results.map(mapTopic)
+}
