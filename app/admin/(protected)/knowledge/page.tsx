@@ -15,6 +15,11 @@ const suggestionTypes: KnowledgeSuggestionType[] = [
   'lint_missing_topic',
   'lint_orphan_topic',
   'lint_duplicate_topic',
+  'lint_thin_summary',
+  'lint_missing_source',
+  'lint_missing_concept',
+  'lint_potential_contradiction',
+  'lint_stale_summary',
 ]
 
 function readSearchParam(value: string | string[] | undefined) {
@@ -36,6 +41,8 @@ export default async function AdminKnowledgePage({ searchParams }: PageProps) {
     suggestions: [],
     topics: [],
     sources: [],
+    relations: [],
+    duplicateRelations: [],
     events: [],
     stats: {
       topics: 0,

@@ -5,7 +5,17 @@ import type { Post, PostWithTags } from '@/lib/repositories/types'
 export type KnowledgeRelationType = 'mentions' | 'source_of' | 'supports' | 'contradicts' | 'related'
 export type KnowledgeTopicRelationType = Exclude<KnowledgeRelationType, 'source_of'>
 export type KnowledgeSuggestionStatus = 'pending' | 'approved' | 'ignored'
-export type KnowledgeSuggestionType = 'topic_mention' | 'source_link' | 'lint_missing_topic' | 'lint_orphan_topic' | 'lint_duplicate_topic'
+export type KnowledgeSuggestionType =
+  | 'topic_mention'
+  | 'source_link'
+  | 'lint_missing_topic'
+  | 'lint_orphan_topic'
+  | 'lint_duplicate_topic'
+  | 'lint_thin_summary'
+  | 'lint_missing_source'
+  | 'lint_missing_concept'
+  | 'lint_potential_contradiction'
+  | 'lint_stale_summary'
 
 const topicRelationTypes: KnowledgeTopicRelationType[] = ['mentions', 'supports', 'contradicts', 'related']
 
@@ -88,6 +98,35 @@ export interface KnowledgeTopicWithRelation extends KnowledgeTopicWithTags {
   evidence: string | null
 }
 
+export interface KnowledgeAdminRelation {
+  id: number
+  post_id: number
+  post_title: string
+  post_slug: string
+  topic_id: number
+  topic_title: string
+  topic_slug: string
+  relation_type: KnowledgeTopicRelationType
+  evidence: string | null
+  created_at: number
+}
+
+export interface KnowledgeDuplicateRelationGroup {
+  key: string
+  post_id: number
+  post_title: string
+  post_slug: string
+  topic_id: number
+  topic_title: string
+  topic_slug: string
+  relations: Array<{
+    id: number
+    relation_type: KnowledgeTopicRelationType
+    evidence: string | null
+    created_at: number
+  }>
+}
+
 type KnowledgeIngestInput = {
   postId: number
   postTitle: string
@@ -110,6 +149,18 @@ type UpdateTopicInput = {
   summary?: string | null
   tags?: string[]
   isPublic: boolean
+}
+
+type UpdateRelationInput = {
+  id: number
+  relationType: KnowledgeTopicRelationType
+  evidence?: string | null
+}
+
+type MergeDuplicateRelationsInput = {
+  postId: number
+  topicId: number
+  keepRelationId: number
 }
 
 let knowledgeSchemaInitialized = false
@@ -170,6 +221,14 @@ function stableHash(value: string): string {
   return (hash >>> 0).toString(36)
 }
 
+function normalizeTopicTitleFingerprint(value: string): string {
+  return value
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_'"“”‘’`.,，。:：;；!?！？()[\]{}（）【】《》<>/\\|]+/g, '')
+}
+
 export function buildKnowledgeSlug(title: string): string {
   const base = title
     .trim()
@@ -207,6 +266,14 @@ function mapSourceView(row: KnowledgeSource & { post_title: string | null; post_
     ...row,
     frontmatter: readJsonObject(row.frontmatter),
     outbound_links: readJsonArray(row.outbound_links),
+  }
+}
+
+function mapAdminRelation(row: KnowledgeAdminRelation & { relation_type: KnowledgeRelationType }): KnowledgeAdminRelation {
+  return {
+    ...row,
+    relation_type: normalizeKnowledgeTopicRelationType(row.relation_type),
+    evidence: row.evidence || null,
   }
 }
 
@@ -314,7 +381,7 @@ async function insertSuggestionIfMissing(
     .bind(dedupeKey)
     .first<{ id: number }>()
 
-  if (existing) return existing.id
+  if (existing) return { id: existing.id, inserted: false }
 
   const result = await db
     .prepare(
@@ -324,7 +391,7 @@ async function insertSuggestionIfMissing(
     .bind(postId, type, JSON.stringify(payload), dedupeKey)
     .run()
 
-  return result.meta.last_row_id
+  return { id: result.meta.last_row_id, inserted: true }
 }
 
 async function upsertKnowledgeSource(db: Database, input: KnowledgeIngestInput): Promise<number | null> {
@@ -395,7 +462,7 @@ export async function createKnowledgeIngestSuggestions(db: Database, input: Know
   let created = 0
 
   if (sourceId) {
-    await insertSuggestionIfMissing(
+    const suggestion = await insertSuggestionIfMissing(
       db,
       input.postId,
       'source_link',
@@ -409,12 +476,12 @@ export async function createKnowledgeIngestSuggestions(db: Database, input: Know
         outboundLinks,
       },
     )
-    created += 1
+    if (suggestion.inserted) created += 1
   }
 
   for (const title of wikilinks) {
     const topicSlug = buildKnowledgeSlug(title)
-    await insertSuggestionIfMissing(
+    const suggestion = await insertSuggestionIfMissing(
       db,
       input.postId,
       'topic_mention',
@@ -428,7 +495,7 @@ export async function createKnowledgeIngestSuggestions(db: Database, input: Know
         tags: [],
       },
     )
-    created += 1
+    if (suggestion.inserted) created += 1
   }
 
   if (sourceId || wikilinks.length > 0 || Object.keys(frontmatter).length > 0) {
@@ -534,7 +601,11 @@ export async function approveKnowledgeSuggestion(db: Database, input: ApproveSug
   if (!row) throw new Error('Suggestion not found')
   const suggestion = suggestionPayload(row)
 
-  if (suggestion.type === 'topic_mention' || suggestion.type === 'lint_missing_topic') {
+  if (
+    suggestion.type === 'topic_mention' ||
+    suggestion.type === 'lint_missing_topic' ||
+    suggestion.type === 'lint_missing_concept'
+  ) {
     await approveTopicSuggestion(db, suggestion, input.payload)
   } else if (suggestion.type === 'source_link') {
     await approveSourceSuggestion(db, suggestion)
@@ -564,6 +635,14 @@ export async function ignoreKnowledgeSuggestion(db: Database, id: number) {
 export async function runKnowledgeLint(db: Database): Promise<number> {
   await ensureKnowledgeSchema(db)
 
+  const counts = {
+    missingTopic: 0,
+    orphanTopic: 0,
+    duplicateTopic: 0,
+    thinSummary: 0,
+    missingSource: 0,
+  }
+
   const postRows = await db
     .prepare(
       `SELECT posts.id, posts.title, posts.slug
@@ -588,7 +667,7 @@ export async function runKnowledgeLint(db: Database): Promise<number> {
   for (const post of postRows.results) {
     const topicTitle = post.title
     const topicSlug = buildKnowledgeSlug(topicTitle)
-    await insertSuggestionIfMissing(
+    const suggestion = await insertSuggestionIfMissing(
       db,
       post.id,
       'lint_missing_topic',
@@ -603,7 +682,10 @@ export async function runKnowledgeLint(db: Database): Promise<number> {
         tags: [],
       },
     )
-    created += 1
+    if (suggestion.inserted) {
+      counts.missingTopic += 1
+      created += 1
+    }
   }
 
   const orphanTopics = await db
@@ -613,6 +695,8 @@ export async function runKnowledgeLint(db: Database): Promise<number> {
        LEFT JOIN knowledge_relations rel
          ON rel.to_type = 'topic'
         AND rel.to_id = topics.id
+        AND rel.from_type = 'post'
+        AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
        WHERE topics.is_public = 1
        GROUP BY topics.id
        HAVING count(rel.id) = 0
@@ -621,17 +705,156 @@ export async function runKnowledgeLint(db: Database): Promise<number> {
     .all<{ id: number; title: string; slug: string }>()
 
   for (const topic of orphanTopics.results) {
-    await insertSuggestionIfMissing(
+    const suggestion = await insertSuggestionIfMissing(
       db,
       null,
       'lint_orphan_topic',
       `lint:orphan-topic:${topic.id}`,
       topic,
     )
-    created += 1
+    if (suggestion.inserted) {
+      counts.orphanTopic += 1
+      created += 1
+    }
   }
 
-  await insertKnowledgeEvent(db, 'lint', null, null, { created })
+  const publicTopics = await db
+    .prepare(
+      `SELECT topics.*,
+              count(DISTINCT posts.id) as post_count
+       FROM knowledge_topics topics
+       LEFT JOIN knowledge_relations rel
+         ON rel.to_type = 'topic'
+        AND rel.to_id = topics.id
+        AND rel.from_type = 'post'
+        AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
+       LEFT JOIN posts
+         ON posts.id = rel.from_id
+        AND posts.status = 'published'
+        AND posts.password IS NULL
+        AND posts.is_hidden = 0
+        AND posts.deleted_at IS NULL
+       WHERE topics.is_public = 1
+       GROUP BY topics.id
+       ORDER BY topics.title ASC
+       LIMIT 500`,
+    )
+    .all<KnowledgeTopic & { post_count: number }>()
+
+  const duplicateGroups = new Map<string, Array<KnowledgeTopic & { post_count: number }>>()
+  for (const topic of publicTopics.results) {
+    const fingerprint = normalizeTopicTitleFingerprint(topic.title)
+    if (!fingerprint) continue
+    const group = duplicateGroups.get(fingerprint) || []
+    group.push(topic)
+    duplicateGroups.set(fingerprint, group)
+  }
+
+  for (const [fingerprint, topics] of duplicateGroups.entries()) {
+    if (topics.length < 2) continue
+    const sortedTopics = topics.sort((left, right) => (right.post_count || 0) - (left.post_count || 0))
+    const suggestion = await insertSuggestionIfMissing(
+      db,
+      null,
+      'lint_duplicate_topic',
+      `lint:duplicate-topic:${fingerprint}`,
+      {
+        fingerprint,
+        topicTitle: sortedTopics.map((topic) => topic.title).join(' / '),
+        topics: sortedTopics.map((topic) => ({
+          id: topic.id,
+          title: topic.title,
+          slug: topic.slug,
+          postCount: topic.post_count || 0,
+        })),
+      },
+    )
+    if (suggestion.inserted) {
+      counts.duplicateTopic += 1
+      created += 1
+    }
+  }
+
+  const thinSummaryTopics = await db
+    .prepare(
+      `SELECT topics.id, topics.title, topics.slug, topics.summary,
+              count(DISTINCT posts.id) as post_count
+       FROM knowledge_topics topics
+       JOIN knowledge_relations rel
+         ON rel.to_type = 'topic'
+        AND rel.to_id = topics.id
+        AND rel.from_type = 'post'
+        AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
+       JOIN posts
+         ON posts.id = rel.from_id
+        AND posts.status = 'published'
+        AND posts.password IS NULL
+        AND posts.is_hidden = 0
+        AND posts.deleted_at IS NULL
+       WHERE topics.is_public = 1
+         AND length(trim(coalesce(topics.summary, ''))) < 20
+       GROUP BY topics.id
+       ORDER BY post_count DESC, topics.updated_at DESC
+       LIMIT 50`,
+    )
+    .all<{ id: number; title: string; slug: string; summary: string | null; post_count: number }>()
+
+  for (const topic of thinSummaryTopics.results) {
+    const suggestion = await insertSuggestionIfMissing(
+      db,
+      null,
+      'lint_thin_summary',
+      `lint:thin-summary:topic:${topic.id}`,
+      {
+        topicId: topic.id,
+        topicTitle: topic.title,
+        topicSlug: topic.slug,
+        summary: topic.summary || '',
+        postCount: topic.post_count || 0,
+      },
+    )
+    if (suggestion.inserted) {
+      counts.thinSummary += 1
+      created += 1
+    }
+  }
+
+  const missingSourcePosts = await db
+    .prepare(
+      `SELECT posts.id, posts.title, posts.slug
+       FROM posts
+       LEFT JOIN knowledge_sources sources
+         ON sources.post_id = posts.id
+       WHERE posts.status = 'published'
+         AND posts.password IS NULL
+         AND posts.is_hidden = 0
+         AND posts.deleted_at IS NULL
+       GROUP BY posts.id
+       HAVING count(sources.id) = 0
+       ORDER BY posts.published_at DESC
+       LIMIT 50`,
+    )
+    .all<{ id: number; title: string; slug: string }>()
+
+  for (const post of missingSourcePosts.results) {
+    const suggestion = await insertSuggestionIfMissing(
+      db,
+      post.id,
+      'lint_missing_source',
+      `lint:missing-source:post:${post.id}`,
+      {
+        postId: post.id,
+        postTitle: post.title,
+        postSlug: post.slug,
+      },
+    )
+    if (suggestion.inserted) {
+      counts.missingSource += 1
+      created += 1
+    }
+  }
+
+  await insertKnowledgeEvent(db, 'lint', null, null, { created, counts })
   return created
 }
 
@@ -715,6 +938,68 @@ export async function getKnowledgeAdminSources(db: Database): Promise<KnowledgeS
   return results.map(mapSourceView)
 }
 
+export async function getKnowledgeAdminRelations(db: Database): Promise<KnowledgeAdminRelation[]> {
+  await ensureKnowledgeSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT rel.id,
+              rel.from_id as post_id,
+              posts.title as post_title,
+              posts.slug as post_slug,
+              rel.to_id as topic_id,
+              topics.title as topic_title,
+              topics.slug as topic_slug,
+              rel.relation_type,
+              rel.evidence,
+              rel.created_at
+       FROM knowledge_relations rel
+       JOIN posts ON posts.id = rel.from_id
+       JOIN knowledge_topics topics ON topics.id = rel.to_id
+       WHERE rel.from_type = 'post'
+         AND rel.to_type = 'topic'
+         AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
+         AND posts.deleted_at IS NULL
+       ORDER BY rel.created_at DESC
+       LIMIT 300`,
+    )
+    .all<KnowledgeAdminRelation & { relation_type: KnowledgeRelationType }>()
+
+  return results.map(mapAdminRelation)
+}
+
+export function getKnowledgeDuplicateRelationGroups(relations: KnowledgeAdminRelation[]): KnowledgeDuplicateRelationGroup[] {
+  const groups = new Map<string, KnowledgeAdminRelation[]>()
+  for (const relation of relations) {
+    const key = `${relation.post_id}:${relation.topic_id}`
+    const current = groups.get(key) || []
+    current.push(relation)
+    groups.set(key, current)
+  }
+
+  return Array.from(groups.entries())
+    .flatMap(([key, items]) => {
+      if (items.length < 2) return []
+      const first = items[0]
+      return [{
+        key,
+        post_id: first.post_id,
+        post_title: first.post_title,
+        post_slug: first.post_slug,
+        topic_id: first.topic_id,
+        topic_title: first.topic_title,
+        topic_slug: first.topic_slug,
+        relations: items
+          .sort((left, right) => left.created_at - right.created_at)
+          .map((item) => ({
+            id: item.id,
+            relation_type: item.relation_type,
+            evidence: item.evidence,
+            created_at: item.created_at,
+          })),
+      }]
+    })
+}
+
 export async function updateKnowledgeTopic(db: Database, input: UpdateTopicInput) {
   await ensureKnowledgeSchema(db)
 
@@ -767,6 +1052,116 @@ export async function updateKnowledgeTopic(db: Database, input: UpdateTopicInput
   })
 }
 
+export async function updateKnowledgeRelation(db: Database, input: UpdateRelationInput) {
+  await ensureKnowledgeSchema(db)
+
+  const relationType = normalizeKnowledgeTopicRelationType(input.relationType)
+  const evidence = input.evidence?.trim() || null
+  if (!input.id) throw new Error('Invalid relation payload')
+
+  const relation = await db
+    .prepare(
+      `SELECT id, from_id, to_id
+       FROM knowledge_relations
+       WHERE id = ?
+         AND from_type = 'post'
+         AND to_type = 'topic'
+         AND relation_type IN ('mentions', 'supports', 'contradicts', 'related')
+       LIMIT 1`,
+    )
+    .bind(input.id)
+    .first<{ id: number; from_id: number; to_id: number }>()
+
+  if (!relation) throw new Error('Relation not found')
+
+  const conflict = await db
+    .prepare(
+      `SELECT id
+       FROM knowledge_relations
+       WHERE from_type = 'post'
+         AND from_id = ?
+         AND to_type = 'topic'
+         AND to_id = ?
+         AND relation_type = ?
+         AND id != ?
+       LIMIT 1`,
+    )
+    .bind(relation.from_id, relation.to_id, relationType, input.id)
+    .first<{ id: number }>()
+
+  if (conflict) {
+    throw new Error('Relation type already exists for this post and topic')
+  }
+
+  await db
+    .prepare(
+      `UPDATE knowledge_relations
+       SET relation_type = ?, evidence = ?
+       WHERE id = ?`,
+    )
+    .bind(relationType, evidence, input.id)
+    .run()
+
+  await insertKnowledgeEvent(db, 'update_relation', 'relation', input.id, {
+    postId: relation.from_id,
+    topicId: relation.to_id,
+    relationType,
+    evidence,
+  })
+}
+
+export async function mergeDuplicateKnowledgeRelations(db: Database, input: MergeDuplicateRelationsInput) {
+  await ensureKnowledgeSchema(db)
+
+  if (!input.postId || !input.topicId || !input.keepRelationId) {
+    throw new Error('Invalid relation merge payload')
+  }
+
+  const { results } = await db
+    .prepare(
+      `SELECT id, relation_type
+       FROM knowledge_relations
+       WHERE from_type = 'post'
+         AND from_id = ?
+         AND to_type = 'topic'
+         AND to_id = ?
+         AND relation_type IN ('mentions', 'supports', 'contradicts', 'related')
+       ORDER BY created_at ASC`,
+    )
+    .bind(input.postId, input.topicId)
+    .all<{ id: number; relation_type: KnowledgeRelationType }>()
+
+  if (results.length < 2) throw new Error('No duplicate relations found')
+  if (!results.some((relation) => relation.id === input.keepRelationId)) {
+    throw new Error('Kept relation is not part of the duplicate group')
+  }
+
+  const deleteIds = results
+    .map((relation) => relation.id)
+    .filter((id) => id !== input.keepRelationId)
+
+  for (const id of deleteIds) {
+    await db
+      .prepare(
+        `DELETE FROM knowledge_relations
+         WHERE id = ?
+           AND from_type = 'post'
+           AND to_type = 'topic'`,
+      )
+      .bind(id)
+      .run()
+  }
+
+  await insertKnowledgeEvent(db, 'merge_duplicate_relations', 'relation', input.keepRelationId, {
+    postId: input.postId,
+    topicId: input.topicId,
+    keepRelationId: input.keepRelationId,
+    deletedRelationIds: deleteIds,
+  })
+
+  return deleteIds.length
+}
+
 export async function updateKnowledgeSourceVisibility(
   db: Database,
   id: number,
@@ -798,10 +1193,11 @@ export async function updateKnowledgeSourceVisibility(
 export async function getKnowledgeAdminDashboard(db: Database, filters: KnowledgeSuggestionFilters = {}) {
   await ensureKnowledgeSchema(db)
 
-  const [suggestions, topics, sources, events, stats] = await Promise.all([
+  const [suggestions, topics, sources, relations, events, stats] = await Promise.all([
     getAdminSuggestions(db, filters),
     getKnowledgeAdminTopics(db),
     getKnowledgeAdminSources(db),
+    getKnowledgeAdminRelations(db),
     db
       .prepare(
         `SELECT * FROM knowledge_events
@@ -821,6 +1217,8 @@ export async function getKnowledgeAdminDashboard(db: Database, filters: Knowledg
     suggestions,
     topics,
     sources,
+    relations,
+    duplicateRelations: getKnowledgeDuplicateRelationGroups(relations),
     events: events.results.map((event) => ({
       ...event,
       payload: readJsonObject(event.payload),

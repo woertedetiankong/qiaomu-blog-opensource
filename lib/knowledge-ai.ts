@@ -42,10 +42,13 @@ interface KnowledgeAiSource {
 }
 
 interface KnowledgeAiTopicSeed {
+  id?: number
   title: string
   slug: string
   summary: string | null
   tags: string | null
+  updated_at?: number
+  post_count?: number
 }
 
 export interface KnowledgeAiProfileOption {
@@ -81,6 +84,13 @@ interface SuggestionQuality {
   score: number
   level: 'high' | 'medium' | 'low'
   flags: string[]
+}
+
+interface NormalizedSemanticLintSuggestion {
+  type: Extract<KnowledgeSuggestionType, 'lint_missing_concept' | 'lint_potential_contradiction' | 'lint_stale_summary'>
+  dedupeKey: string
+  postId: number | null
+  payload: Record<string, unknown>
 }
 
 function stripText(value: string, limit: number) {
@@ -312,7 +322,7 @@ async function hasRecentAutoAttemptForPost(db: Database, postId: number) {
 
 async function insertSuggestionIfMissing(
   db: Database,
-  postId: number,
+  postId: number | null,
   type: KnowledgeSuggestionType,
   dedupeKey: string,
   payload: Record<string, unknown>,
@@ -377,10 +387,17 @@ async function getPostSources(db: Database, postId: number) {
 
 async function getExistingTopics(db: Database) {
   const { results } = await db.prepare(
-    `SELECT title, slug, summary, tags
-     FROM knowledge_topics
-     WHERE is_public = 1
-     ORDER BY updated_at DESC
+    `SELECT topics.id, topics.title, topics.slug, topics.summary, topics.tags, topics.updated_at,
+            count(DISTINCT rel.from_id) as post_count
+     FROM knowledge_topics topics
+     LEFT JOIN knowledge_relations rel
+       ON rel.to_type = 'topic'
+      AND rel.to_id = topics.id
+      AND rel.from_type = 'post'
+      AND rel.relation_type IN ('mentions', 'supports', 'contradicts', 'related')
+     WHERE topics.is_public = 1
+     GROUP BY topics.id
+     ORDER BY topics.updated_at DESC
      LIMIT 80`,
   ).all<KnowledgeAiTopicSeed>()
 
@@ -494,6 +511,250 @@ function buildPrompt(post: KnowledgeAiPost, sources: KnowledgeAiSource[], topics
   ]
 }
 
+function buildSemanticLintPrompt(posts: KnowledgeAiPost[], topics: KnowledgeAiTopicSeed[]) {
+  const postSummary = posts.map((post) => ({
+    id: post.id,
+    slug: post.slug,
+    title: post.title,
+    description: post.description || '',
+    publishedAt: post.published_at,
+    content: stripText(post.content || post.html || '', 1800),
+  }))
+
+  const topicSummary = topics.map((topic) => ({
+    id: topic.id,
+    title: topic.title,
+    slug: topic.slug,
+    summary: topic.summary || '',
+    tags: readJsonArray(topic.tags).slice(0, 8),
+    updatedAt: topic.updated_at || null,
+    postCount: topic.post_count || 0,
+  }))
+
+  return [
+    {
+      role: 'system' as const,
+      content: `你是知识花园健康检查助手。请只返回 JSON，不要 Markdown。
+目标：发现需要人工审核的语义级知识维护问题。
+规则：
+- 不要声称已经修改知识库。
+- 只报告有明确证据的问题；不确定就少报。
+- 每条建议都要给出 reason、evidence 和 confidence。
+- missingConcepts 只放“值得成为长期主题页、但 existingTopics 里没有”的重要概念。
+- potentialContradictions 只放同一主题下明显互相冲突或需要修正的说法。
+- staleSummaries 只放当前 summary 明显被新文章补充或修正的主题。
+- 返回格式：
+{
+  "missingConcepts": [
+    {
+      "title": "概念名",
+      "summary": "主题摘要草稿",
+      "tags": ["标签"],
+      "postId": 1,
+      "evidence": "证据片段",
+      "reason": "为什么应建页",
+      "confidence": 0.0
+    }
+  ],
+  "potentialContradictions": [
+    {
+      "topicTitle": "主题名",
+      "topicSlug": "topic-slug",
+      "postId": 1,
+      "claim": "可能冲突的说法",
+      "evidence": "证据片段",
+      "reason": "为什么可能冲突",
+      "confidence": 0.0
+    }
+  ],
+  "staleSummaries": [
+    {
+      "topicTitle": "主题名",
+      "topicSlug": "topic-slug",
+      "currentSummary": "当前摘要",
+      "suggestedSummary": "建议摘要",
+      "postId": 1,
+      "evidence": "证据片段",
+      "reason": "为什么摘要陈旧",
+      "confidence": 0.0
+    }
+  ]
+}`,
+    },
+    {
+      role: 'user' as const,
+      content: JSON.stringify({
+        posts: postSummary,
+        existingTopics: topicSummary,
+      }),
+    },
+  ]
+}
+
+function semanticQualityPayload(input: {
+  confidence: number | null
+  evidence: string
+  reason: string
+}) {
+  const suggestion: NormalizedAiSuggestion = {
+    topicTitle: 'semantic lint',
+    topicSlug: 'semantic-lint',
+    summary: 'semantic lint',
+    tags: [],
+    evidence: input.evidence,
+    aiReason: input.reason,
+    confidence: input.confidence,
+    relationType: 'mentions',
+  }
+  const quality = evaluateSuggestionQuality(suggestion)
+  return {
+    confidence: input.confidence,
+    qualityScore: quality.score,
+    qualityLevel: quality.level,
+    qualityFlags: quality.flags,
+  }
+}
+
+function findTopicBySlugOrTitle(topics: KnowledgeAiTopicSeed[], slug: string, title: string) {
+  const normalizedTitle = title.trim().toLowerCase()
+  return topics.find((topic) => (
+    (slug && topic.slug === slug) ||
+    (normalizedTitle && topic.title.trim().toLowerCase() === normalizedTitle)
+  ))
+}
+
+function normalizeSemanticLintSuggestions(
+  value: Record<string, unknown>,
+  posts: KnowledgeAiPost[],
+  topics: KnowledgeAiTopicSeed[],
+  profile: KnowledgeAiProfileOption | null,
+): NormalizedSemanticLintSuggestion[] {
+  const result: NormalizedSemanticLintSuggestion[] = []
+  const seen = new Set<string>()
+  const postIds = new Set(posts.map((post) => post.id))
+  const topicSlugs = new Set(topics.map((topic) => topic.slug))
+
+  const add = (suggestion: NormalizedSemanticLintSuggestion) => {
+    if (seen.has(suggestion.dedupeKey)) return
+    seen.add(suggestion.dedupeKey)
+    result.push(suggestion)
+  }
+
+  const missingConcepts = Array.isArray(value.missingConcepts) ? value.missingConcepts : []
+  for (const item of missingConcepts) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item as Record<string, unknown>
+    const rawTitle = candidate.topicTitle || candidate.title || candidate.name || candidate.concept
+    const topicTitle = typeof rawTitle === 'string' ? rawTitle.trim().replace(/\s+/g, ' ') : ''
+    if (!topicTitle) continue
+    const topicSlug = buildKnowledgeSlug(topicTitle)
+    if (topicSlugs.has(topicSlug)) continue
+    const postId = Number(candidate.postId || candidate.post_id || 0)
+    if (!postIds.has(postId)) continue
+    const evidence = typeof candidate.evidence === 'string' ? candidate.evidence.trim() : ''
+    const reason = typeof candidate.reason === 'string' ? candidate.reason.trim() : ''
+    add({
+      type: 'lint_missing_concept',
+      dedupeKey: `ai-lint:missing-concept:${topicSlug}:post:${postId}`,
+      postId,
+      payload: {
+        topicTitle,
+        topicSlug,
+        postId,
+        postTitle: posts.find((post) => post.id === postId)?.title || '',
+        postSlug: posts.find((post) => post.id === postId)?.slug || '',
+        summary: typeof candidate.summary === 'string' ? candidate.summary.trim() : '',
+        tags: normalizeStringArray(candidate.tags, 8),
+        evidence,
+        aiReason: reason,
+        reason,
+        relationType: 'mentions',
+        modelProfileId: profile?.id || null,
+        modelProfileName: profile?.name || '',
+        model: profile?.model || '',
+        ...semanticQualityPayload({ confidence: normalizeConfidence(candidate.confidence), evidence, reason }),
+      },
+    })
+  }
+
+  const contradictions = Array.isArray(value.potentialContradictions) ? value.potentialContradictions : []
+  for (const item of contradictions) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item as Record<string, unknown>
+    const topicTitle = typeof candidate.topicTitle === 'string' ? candidate.topicTitle.trim() : ''
+    const topicSlug = typeof candidate.topicSlug === 'string' ? buildKnowledgeSlug(candidate.topicSlug) : buildKnowledgeSlug(topicTitle)
+    const topic = findTopicBySlugOrTitle(topics, topicSlug, topicTitle)
+    if (!topic) continue
+    const postId = Number(candidate.postId || candidate.post_id || 0)
+    const boundedPostId = postIds.has(postId) ? postId : null
+    const claim = typeof candidate.claim === 'string' ? candidate.claim.trim() : ''
+    const evidence = typeof candidate.evidence === 'string' ? candidate.evidence.trim() : ''
+    const reason = typeof candidate.reason === 'string' ? candidate.reason.trim() : ''
+    const hash = buildKnowledgeSlug(`${topic.slug}-${claim || evidence || reason}` || topic.slug)
+    add({
+      type: 'lint_potential_contradiction',
+      dedupeKey: `ai-lint:contradiction:${hash}`,
+      postId: boundedPostId,
+      payload: {
+        topicId: topic.id || null,
+        topicTitle: topic.title,
+        topicSlug: topic.slug,
+        postId: boundedPostId,
+        postTitle: boundedPostId ? posts.find((post) => post.id === boundedPostId)?.title || '' : '',
+        postSlug: boundedPostId ? posts.find((post) => post.id === boundedPostId)?.slug || '' : '',
+        claim,
+        evidence,
+        aiReason: reason,
+        reason,
+        modelProfileId: profile?.id || null,
+        modelProfileName: profile?.name || '',
+        model: profile?.model || '',
+        ...semanticQualityPayload({ confidence: normalizeConfidence(candidate.confidence), evidence, reason }),
+      },
+    })
+  }
+
+  const staleSummaries = Array.isArray(value.staleSummaries) ? value.staleSummaries : []
+  for (const item of staleSummaries) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item as Record<string, unknown>
+    const topicTitle = typeof candidate.topicTitle === 'string' ? candidate.topicTitle.trim() : ''
+    const topicSlug = typeof candidate.topicSlug === 'string' ? buildKnowledgeSlug(candidate.topicSlug) : buildKnowledgeSlug(topicTitle)
+    const topic = findTopicBySlugOrTitle(topics, topicSlug, topicTitle)
+    if (!topic) continue
+    const postId = Number(candidate.postId || candidate.post_id || 0)
+    const boundedPostId = postIds.has(postId) ? postId : null
+    const suggestedSummary = typeof candidate.suggestedSummary === 'string' ? candidate.suggestedSummary.trim() : ''
+    if (!suggestedSummary) continue
+    const evidence = typeof candidate.evidence === 'string' ? candidate.evidence.trim() : ''
+    const reason = typeof candidate.reason === 'string' ? candidate.reason.trim() : ''
+    add({
+      type: 'lint_stale_summary',
+      dedupeKey: `ai-lint:stale-summary:topic:${topic.slug}`,
+      postId: boundedPostId,
+      payload: {
+        topicId: topic.id || null,
+        topicTitle: topic.title,
+        topicSlug: topic.slug,
+        postId: boundedPostId,
+        postTitle: boundedPostId ? posts.find((post) => post.id === boundedPostId)?.title || '' : '',
+        postSlug: boundedPostId ? posts.find((post) => post.id === boundedPostId)?.slug || '' : '',
+        currentSummary: typeof candidate.currentSummary === 'string' ? candidate.currentSummary.trim() : topic.summary || '',
+        suggestedSummary,
+        evidence,
+        aiReason: reason,
+        reason,
+        modelProfileId: profile?.id || null,
+        modelProfileName: profile?.name || '',
+        model: profile?.model || '',
+        ...semanticQualityPayload({ confidence: normalizeConfidence(candidate.confidence), evidence, reason }),
+      },
+    })
+  }
+
+  return result.slice(0, 12)
+}
+
 export async function generateKnowledgeMaintenanceSuggestions({
   db,
   env,
@@ -577,6 +838,79 @@ export async function generateKnowledgeMaintenanceSuggestions({
   }
 
   return { created, posts: posts.length, profile: settings.activeProfile }
+}
+
+export async function generateKnowledgeSemanticLintSuggestions({
+  db,
+  env,
+  limit = 10,
+}: {
+  db: Database
+  env?: Partial<CloudflareEnv> | null
+  limit?: number
+}) {
+  await ensureKnowledgeSchema(db)
+  const settings = await getKnowledgeAiSettings(db, env)
+  const posts = await getTargetPosts(db, undefined, Math.max(1, Math.min(10, limit)))
+  const topics = await getExistingTopics(db)
+  if (posts.length === 0 || topics.length === 0) {
+    return { created: 0, posts: posts.length, topics: topics.length, profile: settings.activeProfile }
+  }
+
+  const aiObject = await generateAiJsonObject(
+    buildSemanticLintPrompt(posts, topics),
+    {
+      db: db as D1Database,
+      env: getAiRuntimeEnv(env),
+      profileId: settings.profileId || undefined,
+      temperature: 0.2,
+      maxTokens: 2400,
+    },
+  )
+
+  if (!aiObject) {
+    await insertKnowledgeEvent(db, 'ai_semantic_lint_empty', null, null, {
+      profileId: settings.profileId,
+      posts: posts.length,
+      topics: topics.length,
+    })
+    return { created: 0, posts: posts.length, topics: topics.length, profile: settings.activeProfile }
+  }
+
+  const suggestions = normalizeSemanticLintSuggestions(aiObject, posts, topics, settings.activeProfile)
+  let created = 0
+  const counts = {
+    missingConcept: 0,
+    potentialContradiction: 0,
+    staleSummary: 0,
+  }
+
+  for (const suggestion of suggestions) {
+    const inserted = await insertSuggestionIfMissing(
+      db,
+      suggestion.postId,
+      suggestion.type,
+      suggestion.dedupeKey,
+      suggestion.payload,
+    )
+    if (!inserted) continue
+    created += 1
+    if (suggestion.type === 'lint_missing_concept') counts.missingConcept += 1
+    if (suggestion.type === 'lint_potential_contradiction') counts.potentialContradiction += 1
+    if (suggestion.type === 'lint_stale_summary') counts.staleSummary += 1
+  }
+
+  await insertKnowledgeEvent(db, 'ai_semantic_lint', null, null, {
+    created,
+    suggested: suggestions.length,
+    counts,
+    posts: posts.length,
+    topics: topics.length,
+    profileId: settings.activeProfile?.id || null,
+    model: settings.activeProfile?.model || '',
+  })
+
+  return { created, posts: posts.length, topics: topics.length, profile: settings.activeProfile }
 }
 
 export async function maybeGenerateKnowledgeAutoSuggestions({

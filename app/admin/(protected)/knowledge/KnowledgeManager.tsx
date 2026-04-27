@@ -33,7 +33,9 @@ type Dashboard = Awaited<ReturnType<typeof getKnowledgeAdminDashboard>>
 type Suggestion = Dashboard['suggestions'][number]
 type Topic = Dashboard['topics'][number]
 type Source = Dashboard['sources'][number]
-type TabKey = 'suggestions' | 'topics' | 'sources'
+type Relation = Dashboard['relations'][number]
+type DuplicateRelation = Dashboard['duplicateRelations'][number]
+type TabKey = 'suggestions' | 'topics' | 'sources' | 'relations'
 
 const suggestionTypeOptions: Array<{ value: KnowledgeSuggestionType | 'all'; label: string }> = [
   { value: 'all', label: '全部建议' },
@@ -42,6 +44,11 @@ const suggestionTypeOptions: Array<{ value: KnowledgeSuggestionType | 'all'; lab
   { value: 'lint_missing_topic', label: '缺少主题' },
   { value: 'lint_orphan_topic', label: '孤立主题' },
   { value: 'lint_duplicate_topic', label: '重复主题' },
+  { value: 'lint_thin_summary', label: '摘要过薄' },
+  { value: 'lint_missing_source', label: '缺少来源' },
+  { value: 'lint_missing_concept', label: '重要概念未建页' },
+  { value: 'lint_potential_contradiction', label: '潜在矛盾' },
+  { value: 'lint_stale_summary', label: '陈旧摘要' },
 ]
 
 const relationTypeOptions: Array<{ value: KnowledgeTopicRelationType; label: string; hint: string }> = [
@@ -66,6 +73,11 @@ function suggestionLabel(type: string) {
   if (type === 'lint_missing_topic') return '缺少主题'
   if (type === 'lint_orphan_topic') return '孤立主题'
   if (type === 'lint_duplicate_topic') return '重复主题'
+  if (type === 'lint_thin_summary') return '摘要过薄'
+  if (type === 'lint_missing_source') return '缺少来源'
+  if (type === 'lint_missing_concept') return '重要概念未建页'
+  if (type === 'lint_potential_contradiction') return '潜在矛盾'
+  if (type === 'lint_stale_summary') return '陈旧摘要'
   return type
 }
 
@@ -91,6 +103,19 @@ function payloadStringArray(payload: Record<string, unknown>, key: string) {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string')
     : []
+}
+
+function payloadTopicItems(payload: Record<string, unknown>) {
+  const value = payload.topics
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const topic = item as Record<string, unknown>
+    const title = typeof topic.title === 'string' ? topic.title : ''
+    const slug = typeof topic.slug === 'string' ? topic.slug : ''
+    const postCount = Number(topic.postCount || 0)
+    return title && slug ? [{ title, slug, postCount: Number.isFinite(postCount) ? postCount : 0 }] : []
+  })
 }
 
 function normalizeRelationType(value: string): KnowledgeTopicRelationType {
@@ -124,6 +149,32 @@ function qualityFlagLabel(flag: string) {
   if (flag === 'missing_reason') return '缺少理由'
   if (flag === 'thin_summary') return '摘要偏薄'
   return flag
+}
+
+function lintDescription(suggestion: Suggestion) {
+  const postCount = payloadNumber(suggestion.payload, 'postCount')
+  if (suggestion.type === 'lint_orphan_topic') {
+    return '这个公开主题还没有公开文章关系。可以检查是否需要补充关系，或先设为私有。'
+  }
+  if (suggestion.type === 'lint_duplicate_topic') {
+    return '这些公开主题标题归一化后相同。建议后续合并重复主题，或保留一个主主题。'
+  }
+  if (suggestion.type === 'lint_thin_summary') {
+    return `这个公开主题已有 ${postCount || 0} 篇文章，但摘要为空或少于 20 字。建议补写更稳定的主题摘要。`
+  }
+  if (suggestion.type === 'lint_missing_source') {
+    return '这篇公开文章还没有来源记录。建议通过 Obsidian / Clipper 重新发布，或补充可信来源。'
+  }
+  if (suggestion.type === 'lint_missing_concept') {
+    return 'AI 认为这篇文章里有值得沉淀为长期主题页的重要概念。确认后会创建主题并关联文章。'
+  }
+  if (suggestion.type === 'lint_potential_contradiction') {
+    return 'AI 认为这个主题下可能存在互相冲突或需要修正的说法。请人工复核证据后决定是否调整主题或关系。'
+  }
+  if (suggestion.type === 'lint_stale_summary') {
+    return 'AI 认为这个主题摘要可能已经被新文章补充或修正。请人工比较当前摘要和建议摘要。'
+  }
+  return ''
 }
 
 function parseTags(value: string) {
@@ -302,6 +353,59 @@ function GenerateAiSuggestionsBar({
   )
 }
 
+function SemanticLintBar({
+  busyId,
+  disabled,
+  onMutate,
+}: {
+  busyId: number | string | null
+  disabled: boolean
+  onMutate: (body: Record<string, unknown>, busy: number | string, successMessage: string) => Promise<void>
+}) {
+  const [limit, setLimit] = useState('10')
+  const busy = busyId === 'semantic-lint'
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        onMutate({
+          action: 'generate_semantic_lint',
+          limit: Number(limit),
+        }, 'semantic-lint', 'AI 语义检查已完成')
+      }}
+      className="mb-4 flex flex-col gap-3 rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)] p-4 lg:flex-row lg:items-end"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 text-xs font-medium text-[var(--stone-gray)]">AI 语义健康检查</div>
+        <p className="text-sm leading-6 text-[var(--editor-muted)]">
+          扫描最近公开文章和现有主题，生成潜在矛盾、陈旧摘要、重要概念未建页建议。
+        </p>
+      </div>
+      <div className="min-w-0 lg:w-40">
+        <label className="mb-1 block text-xs font-medium text-[var(--stone-gray)]">最近文章数</label>
+        <select
+          value={limit}
+          onChange={(event) => setLimit(event.target.value)}
+          className="w-full rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+        >
+          <option value="3">3 篇</option>
+          <option value="5">5 篇</option>
+          <option value="10">10 篇</option>
+        </select>
+      </div>
+      <button
+        type="submit"
+        disabled={busy || disabled}
+        className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[var(--editor-ink)] px-4 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+      >
+        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <SearchCheck className="h-4 w-4" />}
+        运行语义检查
+      </button>
+    </form>
+  )
+}
+
 function FilterBar({
   filters,
   onApply,
@@ -384,7 +488,7 @@ function SuggestionCard({
   const [relationType, setRelationType] = useState<KnowledgeTopicRelationType>(
     normalizeRelationType(payloadText(suggestion.payload, 'relationType')),
   )
-  const isTopicSuggestion = suggestion.type === 'topic_mention' || suggestion.type === 'lint_missing_topic'
+  const isTopicSuggestion = suggestion.type === 'topic_mention' || suggestion.type === 'lint_missing_topic' || suggestion.type === 'lint_missing_concept'
   const aiReason = payloadText(suggestion.payload, 'aiReason')
   const evidence = payloadText(suggestion.payload, 'evidence')
   const model = payloadText(suggestion.payload, 'model')
@@ -393,6 +497,11 @@ function SuggestionCard({
   const qualityScore = payloadNumber(suggestion.payload, 'qualityScore')
   const qualityLevel = payloadText(suggestion.payload, 'qualityLevel')
   const qualityFlags = payloadStringArray(suggestion.payload, 'qualityFlags')
+  const lintText = lintDescription(suggestion)
+  const duplicateTopics = payloadTopicItems(suggestion.payload)
+  const claim = payloadText(suggestion.payload, 'claim')
+  const currentSummary = payloadText(suggestion.payload, 'currentSummary')
+  const suggestedSummary = payloadText(suggestion.payload, 'suggestedSummary')
 
   const approvePayload = isTopicSuggestion
     ? {
@@ -435,6 +544,12 @@ function SuggestionCard({
           {payloadText(suggestion.payload, 'sourceUrl') && (
             <p className="mt-1 break-all text-xs text-[var(--editor-muted)]">{payloadText(suggestion.payload, 'sourceUrl')}</p>
           )}
+          {payloadText(suggestion.payload, 'postSlug') && (
+            <p className="mt-1 font-mono text-xs text-[var(--stone-gray)]">/{payloadText(suggestion.payload, 'postSlug')}</p>
+          )}
+          {payloadText(suggestion.payload, 'topicSlug') && !isTopicSuggestion && (
+            <p className="mt-1 font-mono text-xs text-[var(--stone-gray)]">/topics/{payloadText(suggestion.payload, 'topicSlug')}</p>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
@@ -457,6 +572,42 @@ function SuggestionCard({
           </button>
         </div>
       </div>
+
+      {lintText && (
+        <div className="mt-4 rounded-lg bg-[var(--editor-soft)] px-3 py-3 text-sm leading-6 text-[var(--editor-muted)]">
+          <p>{lintText}</p>
+          {duplicateTopics.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {duplicateTopics.map((topic) => (
+                <a
+                  key={topic.slug}
+                  href={`/topics/${topic.slug}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-full border border-[var(--editor-line)] bg-[var(--background)] px-2.5 py-1 text-xs text-[var(--editor-muted)] transition hover:border-[var(--editor-accent)]/35 hover:text-[var(--editor-accent)]"
+                >
+                  {topic.title} · {topic.postCount} 篇
+                </a>
+              ))}
+            </div>
+          )}
+          {claim && (
+            <p className="mt-3 rounded-lg bg-[var(--background)] px-3 py-2 text-xs leading-5 text-[var(--editor-muted)]">
+              可能冲突说法：{claim}
+            </p>
+          )}
+          {(currentSummary || suggestedSummary) && (
+            <div className="mt-3 grid gap-2 md:grid-cols-2">
+              <p className="rounded-lg bg-[var(--background)] px-3 py-2 text-xs leading-5 text-[var(--editor-muted)]">
+                当前摘要：{currentSummary || '无'}
+              </p>
+              <p className="rounded-lg bg-[var(--background)] px-3 py-2 text-xs leading-5 text-[var(--editor-muted)]">
+                建议摘要：{suggestedSummary || '无'}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
 
       {isTopicSuggestion && (
         <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(0,190px)_minmax(0,160px)_1fr_minmax(0,190px)]">
@@ -730,6 +881,163 @@ function SourceRow({
   )
 }
 
+function RelationRow({
+  relation,
+  busy,
+  onSave,
+}: {
+  relation: Relation
+  busy: boolean
+  onSave: (relation: Relation, values: { relationType: KnowledgeTopicRelationType; evidence: string }) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [relationType, setRelationType] = useState<KnowledgeTopicRelationType>(relation.relation_type)
+  const [evidence, setEvidence] = useState(relation.evidence || '')
+
+  const reset = () => {
+    setRelationType(relation.relation_type)
+    setEvidence(relation.evidence || '')
+    setEditing(false)
+  }
+
+  return (
+    <div className="grid gap-3 border-b border-[var(--editor-line)] px-4 py-4 last:border-b-0 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] lg:items-start">
+      <div className="min-w-0">
+        <a href={`/${relation.post_slug}`} target="_blank" rel="noreferrer" className="text-sm font-semibold text-[var(--editor-ink)] hover:text-[var(--editor-accent)]">
+          {relation.post_title}
+        </a>
+        <p className="mt-1 break-all font-mono text-xs text-[var(--stone-gray)]">/{relation.post_slug}</p>
+        <a href={`/topics/${relation.topic_slug}`} target="_blank" rel="noreferrer" className="mt-2 inline-flex text-xs text-[var(--editor-accent)] hover:underline">
+          主题：{relation.topic_title}
+        </a>
+      </div>
+
+      <div className="min-w-0">
+        {editing ? (
+          <div className="space-y-2">
+            <select
+              value={relationType}
+              onChange={(event) => setRelationType(normalizeRelationType(event.target.value))}
+              className="w-full rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+            >
+              {relationTypeOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label} · {option.hint}
+                </option>
+              ))}
+            </select>
+            <textarea
+              value={evidence}
+              onChange={(event) => setEvidence(event.target.value)}
+              rows={2}
+              placeholder="证据片段，可留空"
+              className="w-full resize-y rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+            />
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-[var(--editor-accent)]/8 px-2 py-0.5 text-xs text-[var(--editor-accent)]">
+                {relationLabel(relation.relation_type)}
+              </span>
+              <span className="text-xs text-[var(--stone-gray)]">{formatDate(relation.created_at)}</span>
+            </div>
+            <p className="mt-2 line-clamp-2 text-sm leading-6 text-[var(--editor-muted)]">
+              {relation.evidence || '暂无证据片段'}
+            </p>
+          </>
+        )}
+      </div>
+
+      <div className="flex items-center justify-end gap-2">
+        {editing ? (
+          <>
+            <button
+              type="button"
+              onClick={() => onSave(relation, { relationType, evidence })}
+              disabled={busy}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--editor-ink)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              保存
+            </button>
+            <button type="button" onClick={reset} className="inline-flex h-8 items-center rounded-lg px-3 text-xs text-[var(--stone-gray)] hover:bg-[var(--editor-soft)]">
+              取消
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--editor-line)] px-3 text-xs text-[var(--editor-muted)] transition hover:border-[var(--editor-accent)]/35 hover:text-[var(--editor-accent)]"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            编辑
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function DuplicateRelationCard({
+  group,
+  busy,
+  onMerge,
+}: {
+  group: DuplicateRelation
+  busy: boolean
+  onMerge: (group: DuplicateRelation, keepRelationId: number) => void
+}) {
+  const [keepRelationId, setKeepRelationId] = useState(group.relations[0]?.id || 0)
+
+  return (
+    <section className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <div className="min-w-0">
+          <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-700">
+            <GitBranch className="h-3.5 w-3.5" />
+            重复关系
+          </div>
+          <h3 className="text-sm font-semibold text-[var(--editor-ink)]">
+            {group.post_title} → {group.topic_title}
+          </h3>
+          <p className="mt-1 break-all font-mono text-xs text-[var(--stone-gray)]">
+            /{group.post_slug} · /topics/{group.topic_slug}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onMerge(group, keepRelationId)}
+          disabled={busy || !keepRelationId}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[var(--editor-ink)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+        >
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+          合并为所选关系
+        </button>
+      </div>
+      <div className="mt-3 grid gap-2 md:grid-cols-2">
+        {group.relations.map((relation) => (
+          <label key={relation.id} className="flex gap-2 rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-muted)]">
+            <input
+              type="radio"
+              name={`keep-relation-${group.key}`}
+              checked={keepRelationId === relation.id}
+              onChange={() => setKeepRelationId(relation.id)}
+              className="mt-1 h-4 w-4 shrink-0 accent-[var(--editor-accent)]"
+            />
+            <span className="min-w-0">
+              <span className="font-medium text-[var(--editor-ink)]">{relationLabel(relation.relation_type)}</span>
+              <span className="ml-2 text-xs text-[var(--stone-gray)]">{formatDate(relation.created_at)}</span>
+              <span className="mt-1 block line-clamp-2 text-xs leading-5">{relation.evidence || '暂无证据片段'}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 export function KnowledgeManager({
   initialDashboard,
   initialFilters,
@@ -759,13 +1067,15 @@ export function KnowledgeManager({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
-      const data = await res.json().catch(() => ({})) as { error?: string; created?: number; posts?: number }
+      const data = await res.json().catch(() => ({})) as { error?: string; created?: number; posts?: number; topics?: number }
       if (!res.ok) throw new Error(data.error || '操作失败')
       const message = body.action === 'lint'
         ? `检查完成，生成 ${data.created || 0} 条建议`
         : body.action === 'generate_ai_suggestions'
           ? `AI 处理 ${data.posts || 0} 篇文章，新增 ${data.created || 0} 条建议`
-          : successMessage
+          : body.action === 'generate_semantic_lint'
+            ? `AI 检查 ${data.posts || 0} 篇文章、${data.topics || 0} 个主题，新增 ${data.created || 0} 条建议`
+            : successMessage
       toast.success(message)
       router.refresh()
     } catch (error) {
@@ -832,6 +1142,7 @@ export function KnowledgeManager({
           { key: 'suggestions' as const, label: '待审核建议', count: initialDashboard.suggestions.length },
           { key: 'topics' as const, label: '主题管理', count: initialDashboard.topics.length },
           { key: 'sources' as const, label: '来源管理', count: initialDashboard.sources.length },
+          { key: 'relations' as const, label: '关系管理', count: initialDashboard.relations.length },
         ].map((tab) => (
           <button
             key={tab.key}
@@ -856,6 +1167,11 @@ export function KnowledgeManager({
             <span className="text-xs text-[var(--stone-gray)]">{initialDashboard.suggestions.length} 条</span>
           </div>
           <GenerateAiSuggestionsBar
+            busyId={busyId}
+            disabled={initialAiSettings.profiles.length === 0}
+            onMutate={mutate}
+          />
+          <SemanticLintBar
             busyId={busyId}
             disabled={initialAiSettings.profiles.length === 0}
             onMutate={mutate}
@@ -936,6 +1252,52 @@ export function KnowledgeManager({
               ))
             ) : (
               <div className="px-6 py-12 text-center text-sm text-[var(--editor-muted)]">暂无来源。通过 Obsidian 或 Clipper 发布后，这里会记录来源信息。</div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'relations' && (
+        <section>
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-[var(--editor-ink)]">关系管理</h2>
+            <span className="text-xs text-[var(--stone-gray)]">{initialDashboard.relations.length} 条关系</span>
+          </div>
+          {initialDashboard.duplicateRelations.length > 0 && (
+            <div className="mb-4 space-y-3">
+              <div className="text-sm font-medium text-[var(--editor-ink)]">需要合并的重复关系</div>
+              {initialDashboard.duplicateRelations.map((group) => (
+                <DuplicateRelationCard
+                  key={group.key}
+                  group={group}
+                  busy={busyId === `merge:${group.key}`}
+                  onMerge={(item, keepRelationId) => mutate({
+                    action: 'merge_duplicate_relations',
+                    postId: item.post_id,
+                    topicId: item.topic_id,
+                    keepRelationId,
+                  }, `merge:${item.key}`, '重复关系已合并')}
+                />
+              ))}
+            </div>
+          )}
+          <div className="overflow-hidden rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)]">
+            {initialDashboard.relations.length > 0 ? (
+              initialDashboard.relations.map((relation) => (
+                <RelationRow
+                  key={relation.id}
+                  relation={relation}
+                  busy={busyId === `relation:${relation.id}`}
+                  onSave={(item, values) => mutate({
+                    action: 'update_relation',
+                    id: item.id,
+                    relationType: values.relationType,
+                    evidence: values.evidence,
+                  }, `relation:${item.id}`, '关系已更新')}
+                />
+              ))
+            ) : (
+              <div className="px-6 py-12 text-center text-sm text-[var(--editor-muted)]">暂无文章到主题的公开关系。</div>
             )}
           </div>
         </section>

@@ -21,6 +21,7 @@ vi.mock('@/lib/repositories/schema', () => ({
 
 import {
   generateKnowledgeMaintenanceSuggestions,
+  generateKnowledgeSemanticLintSuggestions,
   getKnowledgeAiSettings,
   maybeGenerateKnowledgeAutoSuggestions,
   updateKnowledgeAiSettings,
@@ -88,7 +89,7 @@ class FakeStatement {
     if (this.sql.includes('INSERT INTO knowledge_suggestions')) {
       this.db.suggestions.push({
         id: this.db.suggestions.length + 1,
-        post_id: Number(this.binds[0]),
+        post_id: this.binds[0] === null ? null : Number(this.binds[0]),
         type: String(this.binds[1]),
         payload: String(this.binds[2]),
         dedupe_key: String(this.binds[3]),
@@ -167,15 +168,18 @@ class FakeDb {
   ]
   topics = [
     {
+      id: 1,
       title: '知识花园',
       slug: 'topic-knowledge-garden',
       summary: '长期维护的知识结构',
       tags: JSON.stringify(['wiki']),
+      updated_at: 1,
+      post_count: 2,
     },
   ]
   suggestions: Array<{
     id: number
-    post_id: number
+    post_id: number | null
     type: string
     payload: string
     dedupe_key: string
@@ -313,6 +317,68 @@ describe('knowledge AI maintenance', () => {
     await generateKnowledgeMaintenanceSuggestions({ db: db.asDatabase(), env: {}, postId: 7 })
 
     expect(db.suggestions).toHaveLength(1)
+  })
+
+  it('generates semantic lint suggestions for missing concepts, contradictions, and stale summaries', async () => {
+    const db = new FakeDb()
+    mocks.generateAiJsonObject.mockResolvedValue({
+      missingConcepts: [{
+        title: 'Review Queue',
+        summary: 'A human review workflow for knowledge garden AI suggestions',
+        tags: ['knowledge ops'],
+        postId: 7,
+        evidence: 'human review queue',
+        reason: 'The post treats review as a core structure, but no topic exists yet',
+        confidence: 0.86,
+      }],
+      potentialContradictions: [{
+        topicTitle: '知识花园',
+        topicSlug: 'topic-knowledge-garden',
+        postId: 7,
+        claim: 'The current summary underplays the review queue',
+        evidence: 'persistent topic pages and human review queue',
+        reason: 'The existing summary focuses on structure, while the new post stresses review',
+        confidence: 0.72,
+      }],
+      staleSummaries: [{
+        topicTitle: '知识花园',
+        topicSlug: 'topic-knowledge-garden',
+        postId: 7,
+        currentSummary: '长期维护的知识结构',
+        suggestedSummary: 'A durable knowledge structure maintained through human-reviewed suggestions',
+        evidence: 'persistent topic pages and human review queue',
+        reason: 'The new post adds review as an important maintenance mechanism',
+        confidence: 0.81,
+      }],
+    })
+
+    const result = await generateKnowledgeSemanticLintSuggestions({ db: db.asDatabase(), env: {}, limit: 5 })
+
+    expect(result).toEqual(expect.objectContaining({ created: 3, posts: 1, topics: 1 }))
+    expect(db.suggestions.map((item) => item.type)).toEqual([
+      'lint_missing_concept',
+      'lint_potential_contradiction',
+      'lint_stale_summary',
+    ])
+    const missingConcept = JSON.parse(db.suggestions[0].payload) as Record<string, unknown>
+    expect(missingConcept).toEqual(expect.objectContaining({
+      topicTitle: 'Review Queue',
+      postId: 7,
+      relationType: 'mentions',
+      qualityLevel: 'high',
+      modelProfileName: '默认模型',
+    }))
+    expect(missingConcept.topicSlug).toBe('review-queue')
+    const event = db.events.find((item) => item.event_type === 'ai_semantic_lint')
+    expect(event?.payload ? JSON.parse(event.payload) : null).toEqual(expect.objectContaining({
+      created: 3,
+      suggested: 3,
+      counts: {
+        missingConcept: 1,
+        potentialContradiction: 1,
+        staleSummary: 1,
+      },
+    }))
   })
 
   it('skips automatic generation while the auto trigger is disabled', async () => {

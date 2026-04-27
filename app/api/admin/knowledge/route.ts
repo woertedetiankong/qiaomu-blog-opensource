@@ -4,14 +4,18 @@ import {
   approveKnowledgeSuggestion,
   getKnowledgeAdminDashboard,
   ignoreKnowledgeSuggestion,
+  mergeDuplicateKnowledgeRelations,
   runKnowledgeLint,
+  updateKnowledgeRelation,
   updateKnowledgeSourceVisibility,
   updateKnowledgeTopic,
   type KnowledgeSuggestionFilters,
   type KnowledgeSuggestionType,
+  type KnowledgeTopicRelationType,
 } from '@/lib/knowledge'
 import {
   generateKnowledgeMaintenanceSuggestions,
+  generateKnowledgeSemanticLintSuggestions,
   updateKnowledgeAiSettings,
 } from '@/lib/knowledge-ai'
 import { cookies } from 'next/headers'
@@ -29,6 +33,11 @@ const suggestionTypes: KnowledgeSuggestionType[] = [
   'lint_missing_topic',
   'lint_orphan_topic',
   'lint_duplicate_topic',
+  'lint_thin_summary',
+  'lint_missing_source',
+  'lint_missing_concept',
+  'lint_potential_contradiction',
+  'lint_stale_summary',
 ]
 
 function parseFilters(req: NextRequest): KnowledgeSuggestionFilters {
@@ -67,14 +76,21 @@ export async function POST(req: NextRequest) {
       | 'update_source_visibility'
       | 'update_ai_settings'
       | 'generate_ai_suggestions'
+      | 'generate_semantic_lint'
+      | 'update_relation'
+      | 'merge_duplicate_relations'
     id?: number
     payload?: Record<string, unknown>
     visibility?: 'private' | 'public'
+    relationType?: string
+    evidence?: string
+    postId?: number
+    topicId?: number
+    keepRelationId?: number
     profileId?: number | null
     autoEnabled?: boolean
     autoDailyLimit?: number
     autoRetryCount?: number
-    postId?: number
     limit?: number
   }>(req)
 
@@ -116,6 +132,19 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (body.action === 'generate_semantic_lint') {
+    try {
+      const result = await generateKnowledgeSemanticLintSuggestions({
+        db: route.db,
+        env: route.env,
+        limit: Number(body.limit || 10),
+      })
+      return jsonOk({ success: true, ...result })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'AI semantic lint failed', 400)
+    }
+  }
+
   if (body.action === 'update_topic') {
     const payload = body.payload || {}
     try {
@@ -142,6 +171,32 @@ export async function POST(req: NextRequest) {
       return jsonOk({ success: true })
     } catch (error) {
       return jsonError(error instanceof Error ? error.message : 'Source update failed', 400)
+    }
+  }
+
+  if (body.action === 'update_relation') {
+    try {
+      await updateKnowledgeRelation(route.db, {
+        id: Number(body.id || 0),
+        relationType: body.relationType as KnowledgeTopicRelationType,
+        evidence: typeof body.evidence === 'string' ? body.evidence : null,
+      })
+      return jsonOk({ success: true })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'Relation update failed', 400)
+    }
+  }
+
+  if (body.action === 'merge_duplicate_relations') {
+    try {
+      const deleted = await mergeDuplicateKnowledgeRelations(route.db, {
+        postId: Number(body.postId || 0),
+        topicId: Number(body.topicId || 0),
+        keepRelationId: Number(body.keepRelationId || 0),
+      })
+      return jsonOk({ success: true, deleted })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'Relation merge failed', 400)
     }
   }
 
