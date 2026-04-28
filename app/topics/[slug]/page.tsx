@@ -5,7 +5,9 @@ import { COOKIE_NAME, isAdminAuthenticated } from '@/lib/admin-auth'
 import { getAppCloudflareEnv } from '@/lib/cloudflare'
 import {
   getPublicTopicBySlug,
+  getPublicTopicNetwork,
   getPublicTopicPosts,
+  getPublicTopicTimeline,
   getRelatedPublicTopics,
   getTopicPublicSources,
 } from '@/lib/knowledge'
@@ -60,8 +62,10 @@ export default async function TopicPage({ params }: PageProps) {
   const cookieStore = await cookies()
   const adminToken = cookieStore.get(COOKIE_NAME)?.value
 
-  const [posts, relatedTopics, sources, headerData, isAdmin] = await Promise.all([
+  const [posts, timeline, network, relatedTopics, sources, headerData, isAdmin] = await Promise.all([
     getPublicTopicPosts(env.DB, topic.id),
+    getPublicTopicTimeline(env.DB, topic.id),
+    getPublicTopicNetwork(env.DB, topic),
     getRelatedPublicTopics(env.DB, topic.id),
     getTopicPublicSources(env.DB, topic.id),
     getSiteHeaderData(env.DB),
@@ -172,6 +176,78 @@ export default async function TopicPage({ params }: PageProps) {
             <div className="rounded-xl border border-dashed border-[var(--editor-line)] px-6 py-10 text-center text-sm text-[var(--editor-muted)]">
               这个主题还没有公开文章。
             </div>
+          )}
+        </section>
+
+        <section className="mt-12 border-t border-[var(--editor-line)] pt-8">
+          <h2 className="mb-4 text-lg font-semibold text-[var(--editor-ink)]">时间线</h2>
+          {timeline.length > 0 ? (
+            <div className="space-y-0 border-l border-[var(--editor-line)] pl-5">
+              {timeline.map((post) => (
+                <article key={`timeline:${post.slug}:${post.relation_type}`} className="relative pb-6 last:pb-0">
+                  <span className="absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full border border-[var(--editor-accent)] bg-[var(--background)]" />
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--stone-gray)]">
+                    <time>{formatDate(post.published_at)}</time>
+                    <span className="rounded-full bg-[var(--editor-accent)]/8 px-2 py-0.5 text-[var(--editor-accent)]">
+                      {relationGroups.find((group) => group.type === post.relation_type)?.title || '相关'}
+                    </span>
+                  </div>
+                  <Link href={`/${post.slug}`} className="mt-1 inline-flex text-sm font-semibold text-[var(--editor-ink)] hover:text-[var(--editor-accent)]">
+                    {post.title}
+                  </Link>
+                  {post.evidence && (
+                    <p className="mt-2 max-w-2xl text-xs leading-5 text-[var(--editor-muted)]">{post.evidence}</p>
+                  )}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm leading-6 text-[var(--editor-muted)]">还没有能形成时间线的公开文章。</p>
+          )}
+        </section>
+
+        <section className="mt-12 border-t border-[var(--editor-line)] pt-8">
+          <h2 className="mb-4 text-lg font-semibold text-[var(--editor-ink)]">相关主题网络</h2>
+          {network.edges.length > 0 ? (
+            <div className="rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)] p-5">
+              <div className="flex flex-wrap items-center gap-2">
+                {network.nodes.map((node) => (
+                  node.current ? (
+                    <span key={node.id} className="rounded-full bg-[var(--editor-ink)] px-3 py-1.5 text-sm text-white">
+                      {node.title}
+                    </span>
+                  ) : (
+                    <Link
+                      key={node.id}
+                      href={`/topics/${node.slug}`}
+                      className="rounded-full border border-[var(--editor-line)] bg-[var(--background)] px-3 py-1.5 text-sm text-[var(--editor-muted)] transition hover:border-[var(--editor-accent)]/35 hover:text-[var(--editor-accent)]"
+                    >
+                      {node.title}
+                    </Link>
+                  )
+                ))}
+              </div>
+              <div className="mt-5 grid gap-2 sm:grid-cols-2">
+                {network.edges.map((edge) => {
+                  const target = network.nodes.find((node) => node.id === edge.to)
+                  if (!target) return null
+                  return (
+                    <Link
+                      key={`${edge.from}:${edge.to}`}
+                      href={`/topics/${target.slug}`}
+                      className="flex items-center justify-between gap-3 rounded-lg bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-muted)] transition hover:text-[var(--editor-accent)]"
+                    >
+                      <span className="truncate">{topic.title} / {target.title}</span>
+                      <span className="shrink-0 rounded-full bg-[var(--editor-soft)] px-2 py-0.5 text-xs text-[var(--stone-gray)]">
+                        {edge.shared_post_count} 篇共现
+                      </span>
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm leading-6 text-[var(--editor-muted)]">还没有和其他公开主题形成稳定网络。</p>
           )}
         </section>
 

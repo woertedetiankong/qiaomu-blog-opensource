@@ -304,6 +304,9 @@ export default async function PostPage({
                 {knowledge.topics.length > 0 && (
                   <div>
                     <h2 className="text-lg sm:text-xl font-semibold text-[var(--editor-ink)]">相关主题</h2>
+                    <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--editor-muted)]">
+                      这些是这篇文章已经接入的长期主题。主题页会持续收拢后续文章、证据和修正。
+                    </p>
                     <div className="mt-4 flex flex-wrap gap-2">
                       {knowledge.topics.map((topic) => (
                         <Link
@@ -324,6 +327,9 @@ export default async function PostPage({
                 {knowledge.backlinks.length > 0 && (
                   <div className={knowledge.topics.length > 0 ? 'mt-8' : ''}>
                     <h2 className="text-lg sm:text-xl font-semibold text-[var(--editor-ink)]">反向链接</h2>
+                    <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--editor-muted)]">
+                      这些文章通过共同主题和当前文章相连，适合沿着同一条知识线索继续阅读。
+                    </p>
                     <div className="mt-4 grid gap-3 sm:grid-cols-2">
                       {knowledge.backlinks.map((item) => (
                         <Link
@@ -337,6 +343,11 @@ export default async function PostPage({
                           {item.description && (
                             <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--editor-muted)]">
                               {item.description}
+                            </p>
+                          )}
+                          {item.shared_topics.length > 0 && (
+                            <p className="mt-3 line-clamp-1 text-xs text-[var(--stone-gray)]">
+                              共同主题：{item.shared_topics.map((topic) => topic.title).join('、')}
                             </p>
                           )}
                         </Link>

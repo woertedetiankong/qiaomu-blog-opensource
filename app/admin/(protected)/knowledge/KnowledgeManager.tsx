@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   Filter,
+  FilePlus,
   GitBranch,
   Link2,
   Loader2,
@@ -113,8 +114,9 @@ function payloadTopicItems(payload: Record<string, unknown>) {
     const topic = item as Record<string, unknown>
     const title = typeof topic.title === 'string' ? topic.title : ''
     const slug = typeof topic.slug === 'string' ? topic.slug : ''
+    const id = Number(topic.id || 0)
     const postCount = Number(topic.postCount || 0)
-    return title && slug ? [{ title, slug, postCount: Number.isFinite(postCount) ? postCount : 0 }] : []
+    return title && slug ? [{ id: Number.isFinite(id) ? id : 0, title, slug, postCount: Number.isFinite(postCount) ? postCount : 0 }] : []
   })
 }
 
@@ -406,6 +408,91 @@ function SemanticLintBar({
   )
 }
 
+function QueryCapturePanel({
+  busyId,
+  onMutate,
+}: {
+  busyId: number | string | null
+  onMutate: (body: Record<string, unknown>, busy: number | string, successMessage: string) => Promise<void>
+}) {
+  const [mode, setMode] = useState<'topic_suggestion' | 'draft_post'>('topic_suggestion')
+  const [query, setQuery] = useState('')
+  const [topicTitle, setTopicTitle] = useState('')
+  const [notes, setNotes] = useState('')
+  const [conclusion, setConclusion] = useState('')
+  const busy = busyId === 'query-capture'
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        onMutate({
+          action: 'capture_query',
+          mode,
+          query,
+          topicTitle,
+          notes,
+          conclusion,
+        }, 'query-capture', mode === 'draft_post' ? '查询已沉淀为草稿' : '查询已沉淀为主题建议')
+      }}
+      className="mb-4 rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)] p-4"
+    >
+      <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-end">
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 text-xs font-medium text-[var(--stone-gray)]">查询沉淀</div>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="这次查询、问题或整理线索"
+            className="w-full rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+          />
+        </div>
+        <div className="min-w-0 lg:w-48">
+          <label className="mb-1 block text-xs font-medium text-[var(--stone-gray)]">沉淀方式</label>
+          <select
+            value={mode}
+            onChange={(event) => setMode(event.target.value === 'draft_post' ? 'draft_post' : 'topic_suggestion')}
+            className="w-full rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+          >
+            <option value="topic_suggestion">主题建议</option>
+            <option value="draft_post">文章草稿</option>
+          </select>
+        </div>
+        <button
+          type="submit"
+          disabled={busy || !query.trim()}
+          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[var(--editor-ink)] px-4 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus className="h-4 w-4" />}
+          沉淀
+        </button>
+      </div>
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,220px)_1fr_1fr]">
+        <input
+          value={topicTitle}
+          onChange={(event) => setTopicTitle(event.target.value)}
+          placeholder="主题/草稿标题，可留空"
+          className="rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+        />
+        <textarea
+          value={notes}
+          onChange={(event) => setNotes(event.target.value)}
+          rows={2}
+          placeholder="笔记或上下文"
+          className="resize-y rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+        />
+        <textarea
+          value={conclusion}
+          onChange={(event) => setConclusion(event.target.value)}
+          rows={2}
+          placeholder="初步结论或可沉淀摘要"
+          className="resize-y rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+        />
+      </div>
+    </form>
+  )
+}
+
 function FilterBar({
   filters,
   onApply,
@@ -476,11 +563,13 @@ function SuggestionCard({
   busy,
   onApprove,
   onIgnore,
+  onMergeTopics,
 }: {
   suggestion: Suggestion
   busy: boolean
   onApprove: (id: number, payload?: Record<string, unknown>) => void
   onIgnore: (id: number) => void
+  onMergeTopics: (suggestion: Suggestion, canonicalTopicId: number, duplicateTopicIds: number[]) => void
 }) {
   const [topicTitle, setTopicTitle] = useState(payloadText(suggestion.payload, 'topicTitle'))
   const [summary, setSummary] = useState(payloadText(suggestion.payload, 'summary'))
@@ -502,6 +591,7 @@ function SuggestionCard({
   const claim = payloadText(suggestion.payload, 'claim')
   const currentSummary = payloadText(suggestion.payload, 'currentSummary')
   const suggestedSummary = payloadText(suggestion.payload, 'suggestedSummary')
+  const [canonicalTopicId, setCanonicalTopicId] = useState(duplicateTopics[0]?.id || 0)
 
   const approvePayload = isTopicSuggestion
     ? {
@@ -577,18 +667,49 @@ function SuggestionCard({
         <div className="mt-4 rounded-lg bg-[var(--editor-soft)] px-3 py-3 text-sm leading-6 text-[var(--editor-muted)]">
           <p>{lintText}</p>
           {duplicateTopics.length > 0 && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {duplicateTopics.map((topic) => (
-                <a
-                  key={topic.slug}
-                  href={`/topics/${topic.slug}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-full border border-[var(--editor-line)] bg-[var(--background)] px-2.5 py-1 text-xs text-[var(--editor-muted)] transition hover:border-[var(--editor-accent)]/35 hover:text-[var(--editor-accent)]"
-                >
-                  {topic.title} · {topic.postCount} 篇
-                </a>
-              ))}
+            <div className="mt-3 space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {duplicateTopics.map((topic) => (
+                  <a
+                    key={topic.slug}
+                    href={`/topics/${topic.slug}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-full border border-[var(--editor-line)] bg-[var(--background)] px-2.5 py-1 text-xs text-[var(--editor-muted)] transition hover:border-[var(--editor-accent)]/35 hover:text-[var(--editor-accent)]"
+                  >
+                    {topic.title} · {topic.postCount} 篇
+                  </a>
+                ))}
+              </div>
+              {suggestion.type === 'lint_duplicate_topic' && duplicateTopics.some((topic) => topic.id > 0) && (
+                <div className="flex flex-col gap-2 rounded-lg bg-[var(--background)] p-3 sm:flex-row sm:items-end">
+                  <label className="min-w-0 flex-1">
+                    <span className="mb-1 block text-xs font-medium text-[var(--stone-gray)]">保留为主主题</span>
+                    <select
+                      value={String(canonicalTopicId)}
+                      onChange={(event) => setCanonicalTopicId(Number(event.target.value))}
+                      className="w-full rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+                    >
+                      {duplicateTopics.filter((topic) => topic.id > 0).map((topic) => (
+                        <option key={topic.id} value={topic.id}>{topic.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onMergeTopics(
+                      suggestion,
+                      canonicalTopicId,
+                      duplicateTopics.map((topic) => topic.id).filter((id) => id > 0 && id !== canonicalTopicId),
+                    )}
+                    disabled={busy || !canonicalTopicId}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[var(--editor-ink)] px-3 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    合并重复主题
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {claim && (
@@ -885,10 +1006,14 @@ function RelationRow({
   relation,
   busy,
   onSave,
+  selected,
+  onSelect,
 }: {
   relation: Relation
   busy: boolean
   onSave: (relation: Relation, values: { relationType: KnowledgeTopicRelationType; evidence: string }) => void
+  selected: boolean
+  onSelect: (relation: Relation, selected: boolean) => void
 }) {
   const [editing, setEditing] = useState(false)
   const [relationType, setRelationType] = useState<KnowledgeTopicRelationType>(relation.relation_type)
@@ -901,7 +1026,16 @@ function RelationRow({
   }
 
   return (
-    <div className="grid gap-3 border-b border-[var(--editor-line)] px-4 py-4 last:border-b-0 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] lg:items-start">
+    <div className="grid gap-3 border-b border-[var(--editor-line)] px-4 py-4 last:border-b-0 lg:grid-cols-[auto_minmax(0,1.2fr)_minmax(0,1fr)_auto] lg:items-start">
+      <label className="pt-1">
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={(event) => onSelect(relation, event.target.checked)}
+          className="h-4 w-4 accent-[var(--editor-accent)]"
+          aria-label={`选择关系 ${relation.id}`}
+        />
+      </label>
       <div className="min-w-0">
         <a href={`/${relation.post_slug}`} target="_blank" rel="noreferrer" className="text-sm font-semibold text-[var(--editor-ink)] hover:text-[var(--editor-accent)]">
           {relation.post_title}
@@ -1038,6 +1172,75 @@ function DuplicateRelationCard({
   )
 }
 
+function BatchRelationBar({
+  selectedCount,
+  busy,
+  onSubmit,
+  onClear,
+}: {
+  selectedCount: number
+  busy: boolean
+  onSubmit: (values: { relationType: KnowledgeTopicRelationType; evidence: string }) => void
+  onClear: () => void
+}) {
+  const [relationType, setRelationType] = useState<KnowledgeTopicRelationType>('mentions')
+  const [evidence, setEvidence] = useState('')
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        onSubmit({ relationType, evidence })
+      }}
+      className="mb-4 flex flex-col gap-3 rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)] p-4 lg:flex-row lg:items-end"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 text-xs font-medium text-[var(--stone-gray)]">批量维护</div>
+        <p className="text-sm leading-6 text-[var(--editor-muted)]">已选择 {selectedCount} 条关系。</p>
+      </div>
+      <div className="min-w-0 lg:w-48">
+        <label className="mb-1 block text-xs font-medium text-[var(--stone-gray)]">新关系类型</label>
+        <select
+          value={relationType}
+          onChange={(event) => setRelationType(normalizeRelationType(event.target.value))}
+          className="w-full rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+        >
+          {relationTypeOptions.map((option) => (
+            <option key={option.value} value={option.value}>{option.label} · {option.hint}</option>
+          ))}
+        </select>
+      </div>
+      <div className="min-w-0 flex-1">
+        <label className="mb-1 block text-xs font-medium text-[var(--stone-gray)]">共享证据片段</label>
+        <input
+          value={evidence}
+          onChange={(event) => setEvidence(event.target.value)}
+          placeholder="留空会清空所选关系证据"
+          className="w-full rounded-lg border border-[var(--editor-line)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--editor-ink)] outline-none focus:border-[var(--editor-accent)]"
+        />
+      </div>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={onClear}
+          disabled={busy || selectedCount === 0}
+          className="inline-flex h-10 items-center justify-center rounded-lg border border-[var(--editor-line)] px-3 text-sm text-[var(--editor-muted)] transition hover:bg-[var(--editor-soft)] disabled:opacity-50"
+        >
+          清空
+        </button>
+        <button
+          type="submit"
+          disabled={busy || selectedCount === 0}
+          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[var(--editor-ink)] px-4 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+          批量更新
+        </button>
+      </div>
+    </form>
+  )
+}
+
 export function KnowledgeManager({
   initialDashboard,
   initialFilters,
@@ -1049,6 +1252,7 @@ export function KnowledgeManager({
 }) {
   const [activeTab, setActiveTab] = useState<TabKey>('suggestions')
   const [busyId, setBusyId] = useState<number | string | null>(null)
+  const [selectedRelationIds, setSelectedRelationIds] = useState<number[]>([])
   const router = useRouter()
   const toast = useToast()
 
@@ -1092,6 +1296,12 @@ export function KnowledgeManager({
     if (filters.source === 'obsidian') params.set('source', 'obsidian')
     const query = params.toString()
     router.push(query ? `/admin/knowledge?${query}` : '/admin/knowledge')
+  }
+
+  const toggleRelationSelection = (relation: Relation, selected: boolean) => {
+    setSelectedRelationIds((current) => selected
+      ? Array.from(new Set([...current, relation.id]))
+      : current.filter((id) => id !== relation.id))
   }
 
   return (
@@ -1176,6 +1386,7 @@ export function KnowledgeManager({
             disabled={initialAiSettings.profiles.length === 0}
             onMutate={mutate}
           />
+          <QueryCapturePanel busyId={busyId} onMutate={mutate} />
           <FilterBar filters={initialFilters} onApply={applyFilters} />
           {initialDashboard.suggestions.length > 0 ? (
             <div className="space-y-3">
@@ -1186,6 +1397,11 @@ export function KnowledgeManager({
                   busy={busyId === suggestion.id}
                   onApprove={(id, payload) => mutate({ action: 'approve', id, payload }, id, '已更新知识维护队列')}
                   onIgnore={(id) => mutate({ action: 'ignore', id }, id, '已忽略建议')}
+                  onMergeTopics={(item, canonicalTopicId, duplicateTopicIds) => mutate({
+                    action: 'merge_duplicate_topics',
+                    canonicalTopicId,
+                    duplicateTopicIds,
+                  }, item.id, '重复主题已合并')}
                 />
               ))}
             </div>
@@ -1281,6 +1497,17 @@ export function KnowledgeManager({
               ))}
             </div>
           )}
+          <BatchRelationBar
+            selectedCount={selectedRelationIds.length}
+            busy={busyId === 'batch-relations'}
+            onClear={() => setSelectedRelationIds([])}
+            onSubmit={(values) => mutate({
+              action: 'batch_update_relations',
+              relationIds: selectedRelationIds,
+              relationType: values.relationType,
+              evidence: values.evidence,
+            }, 'batch-relations', '关系已批量更新')}
+          />
           <div className="overflow-hidden rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)]">
             {initialDashboard.relations.length > 0 ? (
               initialDashboard.relations.map((relation) => (
@@ -1288,6 +1515,8 @@ export function KnowledgeManager({
                   key={relation.id}
                   relation={relation}
                   busy={busyId === `relation:${relation.id}`}
+                  selected={selectedRelationIds.includes(relation.id)}
+                  onSelect={toggleRelationSelection}
                   onSave={(item, values) => mutate({
                     action: 'update_relation',
                     id: item.id,

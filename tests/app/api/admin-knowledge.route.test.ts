@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   approveKnowledgeSuggestion: vi.fn(),
+  batchUpdateKnowledgeRelations: vi.fn(),
+  captureKnowledgeQuery: vi.fn(),
   getKnowledgeAdminDashboard: vi.fn(),
   ignoreKnowledgeSuggestion: vi.fn(),
   mergeDuplicateKnowledgeRelations: vi.fn(),
+  mergeDuplicateKnowledgeTopics: vi.fn(),
   runKnowledgeLint: vi.fn(),
   updateKnowledgeRelation: vi.fn(),
   updateKnowledgeSourceVisibility: vi.fn(),
@@ -20,9 +23,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/knowledge', () => ({
   approveKnowledgeSuggestion: mocks.approveKnowledgeSuggestion,
+  batchUpdateKnowledgeRelations: mocks.batchUpdateKnowledgeRelations,
+  captureKnowledgeQuery: mocks.captureKnowledgeQuery,
   getKnowledgeAdminDashboard: mocks.getKnowledgeAdminDashboard,
   ignoreKnowledgeSuggestion: mocks.ignoreKnowledgeSuggestion,
   mergeDuplicateKnowledgeRelations: mocks.mergeDuplicateKnowledgeRelations,
+  mergeDuplicateKnowledgeTopics: mocks.mergeDuplicateKnowledgeTopics,
   runKnowledgeLint: mocks.runKnowledgeLint,
   updateKnowledgeRelation: mocks.updateKnowledgeRelation,
   updateKnowledgeSourceVisibility: mocks.updateKnowledgeSourceVisibility,
@@ -76,6 +82,9 @@ describe('/api/admin/knowledge route', () => {
     })
     mocks.runKnowledgeLint.mockResolvedValue(2)
     mocks.mergeDuplicateKnowledgeRelations.mockResolvedValue(2)
+    mocks.batchUpdateKnowledgeRelations.mockResolvedValue({ updated: 2, relationIds: [12, 13] })
+    mocks.mergeDuplicateKnowledgeTopics.mockResolvedValue({ canonicalTopicId: 1, duplicateTopicIds: [2], movedRelations: 3, deletedRelations: 3 })
+    mocks.captureKnowledgeQuery.mockResolvedValue({ mode: 'topic_suggestion', suggestionId: 15 })
     mocks.generateKnowledgeMaintenanceSuggestions.mockResolvedValue({ created: 3, posts: 1 })
     mocks.generateKnowledgeSemanticLintSuggestions.mockResolvedValue({ created: 2, posts: 5, topics: 8 })
   })
@@ -278,6 +287,61 @@ describe('/api/admin/knowledge route', () => {
     expect(mocks.mergeDuplicateKnowledgeRelations).toHaveBeenCalledWith(
       { kind: 'db' },
       { postId: 7, topicId: 2, keepRelationId: 12 },
+    )
+  })
+
+  it('handles batch relation updates, duplicate topic merge, and query capture', async () => {
+    mocks.parseJsonBody.mockResolvedValueOnce({
+      action: 'batch_update_relations',
+      relationIds: [12, '13'],
+      relationType: 'related',
+      evidence: '共同证据',
+    })
+    const batchResponse = await POST({} as never)
+    await expect(batchResponse.json()).resolves.toEqual({ success: true, updated: 2, relationIds: [12, 13] })
+
+    mocks.parseJsonBody.mockResolvedValueOnce({
+      action: 'merge_duplicate_topics',
+      canonicalTopicId: 1,
+      duplicateTopicIds: [2],
+    })
+    const mergeTopicResponse = await POST({} as never)
+    await expect(mergeTopicResponse.json()).resolves.toEqual({
+      success: true,
+      canonicalTopicId: 1,
+      duplicateTopicIds: [2],
+      movedRelations: 3,
+      deletedRelations: 3,
+    })
+
+    mocks.parseJsonBody.mockResolvedValueOnce({
+      action: 'capture_query',
+      mode: 'topic_suggestion',
+      query: '知识花园怎么维护',
+      topicTitle: '知识花园维护',
+      notes: '保留上下文',
+      conclusion: '进入审核队列',
+    })
+    const captureResponse = await POST({} as never)
+    await expect(captureResponse.json()).resolves.toEqual({ success: true, mode: 'topic_suggestion', suggestionId: 15 })
+
+    expect(mocks.batchUpdateKnowledgeRelations).toHaveBeenCalledWith(
+      { kind: 'db' },
+      { ids: [12, 13], relationType: 'related', evidence: '共同证据' },
+    )
+    expect(mocks.mergeDuplicateKnowledgeTopics).toHaveBeenCalledWith(
+      { kind: 'db' },
+      { canonicalTopicId: 1, duplicateTopicIds: [2] },
+    )
+    expect(mocks.captureKnowledgeQuery).toHaveBeenCalledWith(
+      { kind: 'db' },
+      {
+        mode: 'topic_suggestion',
+        query: '知识花园怎么维护',
+        topicTitle: '知识花园维护',
+        notes: '保留上下文',
+        conclusion: '进入审核队列',
+      },
     )
   })
 })

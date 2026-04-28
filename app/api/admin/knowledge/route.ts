@@ -2,9 +2,12 @@ import { isAdminAuthenticated, COOKIE_NAME } from '@/lib/admin-auth'
 import { getRouteEnvWithDb, jsonError, jsonOk, parseJsonBody } from '@/lib/server/route-helpers'
 import {
   approveKnowledgeSuggestion,
+  batchUpdateKnowledgeRelations,
+  captureKnowledgeQuery,
   getKnowledgeAdminDashboard,
   ignoreKnowledgeSuggestion,
   mergeDuplicateKnowledgeRelations,
+  mergeDuplicateKnowledgeTopics,
   runKnowledgeLint,
   updateKnowledgeRelation,
   updateKnowledgeSourceVisibility,
@@ -79,6 +82,9 @@ export async function POST(req: NextRequest) {
       | 'generate_semantic_lint'
       | 'update_relation'
       | 'merge_duplicate_relations'
+      | 'batch_update_relations'
+      | 'merge_duplicate_topics'
+      | 'capture_query'
     id?: number
     payload?: Record<string, unknown>
     visibility?: 'private' | 'public'
@@ -87,11 +93,19 @@ export async function POST(req: NextRequest) {
     postId?: number
     topicId?: number
     keepRelationId?: number
+    canonicalTopicId?: number
+    duplicateTopicIds?: number[]
+    relationIds?: number[]
     profileId?: number | null
     autoEnabled?: boolean
     autoDailyLimit?: number
     autoRetryCount?: number
     limit?: number
+    mode?: 'topic_suggestion' | 'draft_post'
+    query?: string
+    notes?: string
+    conclusion?: string
+    topicTitle?: string
   }>(req)
 
   if (body.action === 'lint') {
@@ -197,6 +211,46 @@ export async function POST(req: NextRequest) {
       return jsonOk({ success: true, deleted })
     } catch (error) {
       return jsonError(error instanceof Error ? error.message : 'Relation merge failed', 400)
+    }
+  }
+
+  if (body.action === 'batch_update_relations') {
+    try {
+      const result = await batchUpdateKnowledgeRelations(route.db, {
+        ids: Array.isArray(body.relationIds) ? body.relationIds.map(Number) : [],
+        relationType: body.relationType as KnowledgeTopicRelationType,
+        evidence: typeof body.evidence === 'string' ? body.evidence : null,
+      })
+      return jsonOk({ success: true, ...result })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'Batch relation update failed', 400)
+    }
+  }
+
+  if (body.action === 'merge_duplicate_topics') {
+    try {
+      const result = await mergeDuplicateKnowledgeTopics(route.db, {
+        canonicalTopicId: Number(body.canonicalTopicId || 0),
+        duplicateTopicIds: Array.isArray(body.duplicateTopicIds) ? body.duplicateTopicIds.map(Number) : [],
+      })
+      return jsonOk({ success: true, ...result })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'Duplicate topic merge failed', 400)
+    }
+  }
+
+  if (body.action === 'capture_query') {
+    try {
+      const result = await captureKnowledgeQuery(route.db, {
+        mode: body.mode === 'draft_post' ? 'draft_post' : 'topic_suggestion',
+        query: typeof body.query === 'string' ? body.query : '',
+        notes: typeof body.notes === 'string' ? body.notes : '',
+        conclusion: typeof body.conclusion === 'string' ? body.conclusion : '',
+        topicTitle: typeof body.topicTitle === 'string' ? body.topicTitle : '',
+      })
+      return jsonOk({ success: true, ...result })
+    } catch (error) {
+      return jsonError(error instanceof Error ? error.message : 'Query capture failed', 400)
     }
   }
 

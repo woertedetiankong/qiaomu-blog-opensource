@@ -6,10 +6,16 @@ vi.mock('@/lib/repositories/schema', () => ({
 
 import {
   approveKnowledgeSuggestion,
+  batchUpdateKnowledgeRelations,
   buildKnowledgeSlug,
+  captureKnowledgeQuery,
   getKnowledgeAdminDashboard,
   getKnowledgeDuplicateRelationGroups,
+  getPublicTopicIndexSections,
+  getPublicTopicNetwork,
   getPublicTopicPosts,
+  getPublicTopicTimeline,
+  mergeDuplicateKnowledgeTopics,
   mergeDuplicateKnowledgeRelations,
   runKnowledgeLint,
   updateKnowledgeRelation,
@@ -54,6 +60,10 @@ class FakeStatement {
       const topic = this.db.topics.find((item) => item.slug === this.binds[0])
       return (topic ? { id: topic.id } : null) as T
     }
+    if (this.sql.includes('SELECT id, slug, title FROM knowledge_topics WHERE id = ?')) {
+      const topic = this.db.topicRows.find((item) => item.id === Number(this.binds[0]))
+      return (topic ? { id: topic.id, slug: topic.slug, title: topic.title } : null) as T
+    }
     if (this.sql.includes('FROM knowledge_sources WHERE id = ?')) {
       return { id: this.binds[0] } as T
     }
@@ -85,6 +95,12 @@ class FakeStatement {
     if (this.sql.includes('FROM knowledge_suggestions')) {
       return { results: this.db.suggestions as T[] }
     }
+    if (this.sql.includes('left_topic.id as left_id')) {
+      return { results: this.db.topicPairs as T[] }
+    }
+    if (this.sql.includes('shared_post_count') && this.sql.includes('JOIN knowledge_topics related')) {
+      return { results: this.db.networkRows as T[] }
+    }
     if (this.sql.includes('SELECT posts.*, rel.relation_type, rel.evidence')) {
       return { results: this.db.topicPosts as T[] }
     }
@@ -99,6 +115,18 @@ class FakeStatement {
     }
     if (this.sql.includes("length(trim(coalesce(topics.summary, ''))) < 20")) {
       return { results: this.db.thinSummaryTopics as T[] }
+    }
+    if (this.sql.includes('ORDER BY post_count DESC, topics.updated_at DESC')) {
+      return { results: this.db.publicTopics as T[] }
+    }
+    if (this.sql.includes('latest.latest_post_at')) {
+      return { results: this.db.staleSummaryTopics as T[] }
+    }
+    if (this.sql.includes('SELECT id, slug, title') && this.sql.includes('WHERE id IN')) {
+      return { results: this.db.topicRows.filter((item) => this.binds.includes(item.id)) as T[] }
+    }
+    if (this.sql.includes('SELECT from_type, from_id, relation_type, evidence')) {
+      return { results: this.db.topicRelationMoves.filter((item) => item.to_id === Number(this.binds[0])) as T[] }
     }
     if (this.sql.includes('FROM posts') && this.sql.includes('HAVING count(sources.id) = 0')) {
       return { results: this.db.missingSourcePosts as T[] }
@@ -129,6 +157,10 @@ class FakeStatement {
       this.db.nextSuggestionId += 1
       return { meta: { changes: 1, last_row_id: suggestion.id } }
     }
+    if (this.sql.includes('INSERT INTO posts')) {
+      this.db.insertedPost = this.binds
+      return { meta: { changes: 1, last_row_id: this.db.nextPostId++ } }
+    }
     if (this.sql.includes('INSERT INTO knowledge_events')) {
       this.db.insertedEvents.push({
         eventType: String(this.binds[0]),
@@ -137,6 +169,10 @@ class FakeStatement {
         payload: this.binds[3] ? JSON.parse(String(this.binds[3])) as Record<string, unknown> : null,
       })
       return { meta: { changes: 1, last_row_id: this.db.insertedEvents.length } }
+    }
+    if (this.sql.includes('SET is_public = 0')) {
+      this.db.hiddenTopicIds = this.binds.map(Number)
+      return { meta: { changes: this.binds.length } }
     }
     if (this.sql.includes('UPDATE knowledge_topics')) {
       this.db.updatedTopic = this.binds
@@ -155,12 +191,14 @@ class FakeStatement {
     }
     if (this.sql.includes('INSERT OR IGNORE INTO knowledge_relations')) {
       this.db.insertedRelation = this.binds
+      this.db.insertedRelations.push(this.binds)
     }
     if (this.sql.includes('UPDATE knowledge_relations')) {
       this.db.updatedRelation = this.binds
     }
     if (this.sql.includes('DELETE FROM knowledge_relations')) {
       this.db.deletedRelations.push(Number(this.binds[0]))
+      return { meta: { changes: 1, last_row_id: 1 } }
     }
     return { meta: { changes: 1, last_row_id: 1 } }
   }
@@ -169,16 +207,21 @@ class FakeStatement {
 class FakeDb {
   queries: Query[] = []
   nextSuggestionId = 1
+  nextPostId = 100
   updatedTopic: Array<string | number | null> = []
   updatedSource: Array<string | number | null> = []
+  insertedPost: Array<string | number | null> = []
   slugConflict: { id: number } | null = null
   topicChanges = 1
   sourceChanges = 1
   suggestions: KnowledgeSuggestion[] = []
   topics: Array<{ id: number; slug: string }> = []
+  topicRows: Array<{ id: number; slug: string; title: string }> = []
   insertedRelation: Array<string | number | null> = []
+  insertedRelations: Array<Array<string | number | null>> = []
   updatedRelation: Array<string | number | null> = []
   deletedRelations: number[] = []
+  hiddenTopicIds: number[] = []
   topicPosts: Array<Post & { relation_type: string; evidence: string | null }> = []
   adminRelations: Array<{
     id: number
@@ -207,7 +250,22 @@ class FakeDb {
     post_count: number
   }> = []
   thinSummaryTopics: Array<{ id: number; title: string; slug: string; summary: string | null; post_count: number }> = []
+  staleSummaryTopics: Array<{
+    id: number
+    title: string
+    slug: string
+    summary: string | null
+    updated_at: number
+    latest_post_id: number
+    latest_post_title: string
+    latest_post_slug: string
+    latest_post_at: number
+    latest_relation_at: number
+  }> = []
   missingSourcePosts: Array<{ id: number; title: string; slug: string }> = []
+  topicPairs: Array<{ left_id: number; right_id: number; shared_post_count: number }> = []
+  networkRows: Array<{ id: number; slug: string; title: string; shared_post_count: number }> = []
+  topicRelationMoves: Array<{ to_id: number; from_type: string; from_id: number; relation_type: string; evidence: string | null }> = []
   insertedEvents: Array<{
     eventType: string
     targetType: string | null
@@ -496,6 +554,7 @@ describe('knowledge helpers', () => {
         duplicateTopic: 1,
         thinSummary: 1,
         missingSource: 1,
+        staleSummary: 0,
       },
     })
 
@@ -509,7 +568,184 @@ describe('knowledge helpers', () => {
         duplicateTopic: 0,
         thinSummary: 0,
         missingSource: 0,
+        staleSummary: 0,
       },
     })
+  })
+
+  it('builds public topic index sections and clusters from shared posts', async () => {
+    const db = new FakeDb()
+    db.publicTopics = [
+      { id: 1, slug: 'alpha', title: 'Alpha', summary: null, tags: '[]', is_public: 1, created_at: 1, updated_at: 5, post_count: 4 },
+      { id: 2, slug: 'beta', title: 'Beta', summary: null, tags: '[]', is_public: 1, created_at: 1, updated_at: 3, post_count: 2 },
+      { id: 3, slug: 'orphan', title: 'Orphan', summary: null, tags: '[]', is_public: 1, created_at: 1, updated_at: 4, post_count: 0 },
+    ]
+    db.topicPairs = [{ left_id: 1, right_id: 2, shared_post_count: 2 }]
+
+    const sections = await getPublicTopicIndexSections(db.asDatabase())
+
+    expect(sections.popular.map((topic) => topic.slug)).toEqual(['alpha', 'beta'])
+    expect(sections.recent.map((topic) => topic.slug)).toEqual(['alpha', 'orphan', 'beta'])
+    expect(sections.orphan.map((topic) => topic.slug)).toEqual(['orphan'])
+    expect(sections.clusters[0]).toEqual(expect.objectContaining({ key: 'alpha:beta', post_count: 6 }))
+  })
+
+  it('returns topic timeline and network data', async () => {
+    const db = new FakeDb()
+    db.topicPosts = [
+      {
+        id: 7,
+        slug: 'old',
+        title: 'Old',
+        content: '',
+        html: '',
+        description: null,
+        category: null,
+        tags: null,
+        status: 'published',
+        password: null,
+        is_pinned: 0,
+        is_hidden: 0,
+        cover_image: null,
+        deleted_at: null,
+        published_at: 1,
+        updated_at: 1,
+        view_count: 0,
+        relation_type: 'mentions',
+        evidence: null,
+      },
+      {
+        id: 8,
+        slug: 'new',
+        title: 'New',
+        content: '',
+        html: '',
+        description: null,
+        category: null,
+        tags: null,
+        status: 'published',
+        password: null,
+        is_pinned: 0,
+        is_hidden: 0,
+        cover_image: null,
+        deleted_at: null,
+        published_at: 5,
+        updated_at: 5,
+        view_count: 0,
+        relation_type: 'supports',
+        evidence: '证据',
+      },
+    ]
+    db.networkRows = [{ id: 2, slug: 'beta', title: 'Beta', shared_post_count: 3 }]
+
+    const timeline = await getPublicTopicTimeline(db.asDatabase(), 1)
+    const network = await getPublicTopicNetwork(db.asDatabase(), {
+      id: 1,
+      slug: 'alpha',
+      title: 'Alpha',
+      summary: null,
+      tags: [],
+      is_public: 1,
+      created_at: 1,
+      updated_at: 1,
+      post_count: 2,
+    })
+
+    expect(timeline.map((post) => post.slug)).toEqual(['new', 'old'])
+    expect(network.nodes).toEqual([
+      expect.objectContaining({ id: 1, current: true }),
+      expect.objectContaining({ id: 2, current: false, post_count: 3 }),
+    ])
+    expect(network.edges).toEqual([{ from: 1, to: 2, shared_post_count: 3 }])
+  })
+
+  it('creates stale summary lint suggestions and can approve a suggested summary', async () => {
+    const db = new FakeDb()
+    db.staleSummaryTopics = [{
+      id: 9,
+      title: '旧摘要主题',
+      slug: 'old-summary',
+      summary: '旧摘要',
+      updated_at: 1,
+      latest_post_id: 7,
+      latest_post_title: '新文章',
+      latest_post_slug: 'new-post',
+      latest_post_at: 10,
+      latest_relation_at: 8,
+    }]
+
+    await expect(runKnowledgeLint(db.asDatabase())).resolves.toBe(1)
+    expect(db.suggestions[0].type).toBe('lint_stale_summary')
+
+    await approveKnowledgeSuggestion(db.asDatabase(), {
+      id: db.suggestions[0].id,
+      payload: { suggestedSummary: '新摘要' },
+    })
+
+    expect(db.updatedTopic).toEqual(['新摘要', 9])
+    expect(db.insertedEvents.some((event) => event.eventType === 'approve_stale_summary')).toBe(true)
+  })
+
+  it('batch updates relations and logs the batch event', async () => {
+    const db = new FakeDb()
+    db.relationRows = [
+      { id: 4, from_id: 7, to_id: 2, relation_type: 'mentions' },
+      { id: 5, from_id: 8, to_id: 3, relation_type: 'mentions' },
+    ]
+
+    await expect(batchUpdateKnowledgeRelations(db.asDatabase(), {
+      ids: [4, 5],
+      relationType: 'related',
+      evidence: '共同证据',
+    })).resolves.toEqual({ updated: 2, relationIds: [4, 5] })
+
+    expect(db.updatedRelation).toEqual(['related', '共同证据', 5])
+    expect(db.insertedEvents.some((event) => event.eventType === 'batch_update_relations')).toBe(true)
+  })
+
+  it('merges duplicate topics by moving relations and hiding duplicates', async () => {
+    const db = new FakeDb()
+    db.topicRows = [
+      { id: 1, slug: 'alpha', title: 'Alpha' },
+      { id: 2, slug: 'alpha-copy', title: 'Alpha Copy' },
+    ]
+    db.topicRelationMoves = [
+      { to_id: 2, from_type: 'post', from_id: 7, relation_type: 'mentions', evidence: '证据' },
+    ]
+
+    await expect(mergeDuplicateKnowledgeTopics(db.asDatabase(), {
+      canonicalTopicId: 1,
+      duplicateTopicIds: [2],
+    })).resolves.toEqual(expect.objectContaining({
+      canonicalTopicId: 1,
+      duplicateTopicIds: [2],
+      movedRelations: 1,
+    }))
+
+    expect(db.insertedRelations.at(-1)).toEqual(['post', 7, 1, 'mentions', '证据'])
+    expect(db.hiddenTopicIds).toEqual([2])
+    expect(db.insertedEvents.some((event) => event.eventType === 'merge_duplicate_topics')).toBe(true)
+  })
+
+  it('captures a query as a topic suggestion or draft post', async () => {
+    const db = new FakeDb()
+
+    const suggestion = await captureKnowledgeQuery(db.asDatabase(), {
+      mode: 'topic_suggestion',
+      query: '如何维护知识花园',
+      conclusion: '需要人工审核队列',
+      topicTitle: '知识花园维护',
+    })
+    expect(suggestion).toEqual({ mode: 'topic_suggestion', suggestionId: 1 })
+    expect(db.suggestions[0].type).toBe('topic_mention')
+
+    const draft = await captureKnowledgeQuery(db.asDatabase(), {
+      mode: 'draft_post',
+      query: '知识花园复盘',
+      notes: '保留为草稿',
+    })
+    expect(draft).toEqual(expect.objectContaining({ mode: 'draft_post', postId: 100 }))
+    expect(db.insertedPost[7]).toBe('draft')
+    expect(db.insertedEvents.some((event) => event.eventType === 'capture_query_draft_post')).toBe(true)
   })
 })
