@@ -4,7 +4,8 @@ import "./globals.css";
 import { GlobalShortcuts } from "@/components/GlobalShortcuts";
 import { ToastProvider } from "@/components/Toast";
 import { CustomJsInjector } from "@/components/CustomJsInjector";
-import { FONT_CONFIG, THEME_OPTIONS, THEME_STORAGE_KEY, normalizeTheme } from "@/lib/appearance";
+import { AppearanceHydrator } from "@/components/AppearanceHydrator";
+import { FONT_CONFIG, normalizeTheme } from "@/lib/appearance";
 import { getAppCloudflareEnv } from "@/lib/cloudflare";
 import { getSetting } from "@/lib/db";
 import { resolveDefaultSiteCoverImage } from "@/lib/default-cover-images";
@@ -109,50 +110,6 @@ export default async function RootLayout({
   } catch {}
 
   const font = FONT_CONFIG[bodyFont]
-  const validThemes = THEME_OPTIONS.map((theme) => theme.id)
-
-  const appearanceApplyScript = `
-(function(){
-  var f = ${JSON.stringify(FONT_CONFIG)};
-  var k = "${bodyFont || ''}";
-  var defaultTheme = "${defaultTheme}";
-  var themeStorageKey = "${THEME_STORAGE_KEY}";
-  var validThemes = ${JSON.stringify(validThemes)};
-  function isTheme(value) {
-    return validThemes.indexOf(value) !== -1;
-  }
-  function applyFont(key) {
-    var c = f[key];
-    document.documentElement.setAttribute('data-font', key || 'default');
-    if (c) {
-      document.documentElement.style.setProperty('--body-font', c.family);
-      if (c.link && !document.getElementById('qm-font-link')) {
-        var l = document.createElement('link');
-        l.id = 'qm-font-link';
-        l.rel = 'stylesheet';
-        l.href = c.link;
-        document.head.appendChild(l);
-      }
-    } else {
-      document.documentElement.style.removeProperty('--body-font');
-    }
-  }
-  function applyTheme(theme) {
-    if (isTheme(theme) && theme !== 'default') {
-      document.documentElement.setAttribute('data-theme', theme);
-    } else {
-      document.documentElement.removeAttribute('data-theme');
-    }
-  }
-  applyFont(k);
-  applyTheme(defaultTheme);
-  try {
-    var savedTheme = window.localStorage.getItem(themeStorageKey);
-    if (isTheme(savedTheme)) applyTheme(savedTheme);
-  } catch (e) {}
-})();
-`
-
   return (
     <html
       lang="zh-CN"
@@ -166,9 +123,9 @@ export default async function RootLayout({
         {font && (
           <style dangerouslySetInnerHTML={{ __html: `:root { --body-font: ${font.family}; }` }} />
         )}
-        <script dangerouslySetInnerHTML={{ __html: appearanceApplyScript }} />
       </head>
       <body className="min-h-full flex flex-col">
+        <AppearanceHydrator defaultTheme={defaultTheme} />
         <ToastProvider>
           <GlobalShortcuts />
           {children}
