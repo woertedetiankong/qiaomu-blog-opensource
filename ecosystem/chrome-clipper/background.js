@@ -212,6 +212,8 @@ async function clipPage(options = {}) {
       title: finalTitle,
       content: markdown,
       status: status || 'draft',
+      source_url: pageUrl,
+      outbound_links: [pageUrl],
     };
 
     if (category) {

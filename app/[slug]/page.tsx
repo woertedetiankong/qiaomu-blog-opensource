@@ -11,13 +11,22 @@ import { DownloadMarkdown } from '@/components/DownloadMarkdown'
 import { TwitterEmbedsEnhancer } from '@/components/TwitterEmbedsEnhancer'
 import { getSiteHeaderData } from '@/lib/site'
 import { getRelatedPosts } from '@/lib/related-content'
+import { getPostKnowledgeContext } from '@/lib/knowledge'
 import { getPublicContentCacheNamespace } from '@/lib/cache'
 import { getSiteUrl } from '@/lib/site-config'
 import { resolvePostCoverImage } from '@/lib/default-cover-images'
+import type { KnowledgeTopicRelationType } from '@/lib/knowledge'
 
 // Cloudflare Workers 缓存策略
 export const revalidate = 86400 // 24小时缓存
 export const dynamicParams = true
+
+const topicRelationLabels: Record<KnowledgeTopicRelationType, string> = {
+  mentions: '提及',
+  supports: '支持',
+  contradicts: '反驳',
+  related: '相关',
+}
 
 export async function generateMetadata({
   params,
@@ -181,6 +190,9 @@ export default async function PostPage({
   const related = !post.password
     ? await getRelatedPosts(db, env, post, 3).catch(() => ({ strategy: 'fts' as const, source: 'rules' as const, results: [] }))
     : { strategy: 'fts' as const, source: 'rules' as const, results: [] }
+  const knowledge = !post.password
+    ? await getPostKnowledgeContext(db, post.id).catch(() => ({ topics: [], backlinks: [] }))
+    : { topics: [], backlinks: [] }
   const contentContainerId = `post-content-${post.slug}`
 
   return (
@@ -287,6 +299,65 @@ export default async function PostPage({
               dangerouslySetInnerHTML={{ __html: post.html }}
             />
             <TwitterEmbedsEnhancer containerId={contentContainerId} html={post.html} />
+
+            {(knowledge.topics.length > 0 || knowledge.backlinks.length > 0) && (
+              <section className="mt-12 border-t border-[var(--editor-line)] pt-8">
+                {knowledge.topics.length > 0 && (
+                  <div>
+                    <h2 className="text-lg sm:text-xl font-semibold text-[var(--editor-ink)]">相关主题</h2>
+                    <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--editor-muted)]">
+                      这些是这篇文章已经接入的长期主题。主题页会持续收拢后续文章、证据和修正。
+                    </p>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      {knowledge.topics.map((topic) => (
+                        <Link
+                          key={topic.slug}
+                          href={`/topics/${topic.slug}`}
+                          className="inline-flex items-center gap-2 rounded-full border border-[var(--editor-accent)]/15 bg-[var(--editor-accent)]/8 px-3 py-1.5 text-sm text-[var(--editor-accent)] transition hover:bg-[var(--editor-accent)]/12"
+                        >
+                          <span>{topic.title}</span>
+                          <span className="rounded-full bg-[var(--background)]/80 px-1.5 py-0.5 text-[10px] leading-none text-[var(--stone-gray)]">
+                            {topicRelationLabels[topic.relation_type]}
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {knowledge.backlinks.length > 0 && (
+                  <div className={knowledge.topics.length > 0 ? 'mt-8' : ''}>
+                    <h2 className="text-lg sm:text-xl font-semibold text-[var(--editor-ink)]">反向链接</h2>
+                    <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--editor-muted)]">
+                      这些文章通过共同主题和当前文章相连，适合沿着同一条知识线索继续阅读。
+                    </p>
+                    <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                      {knowledge.backlinks.map((item) => (
+                        <Link
+                          key={item.slug}
+                          href={`/${item.slug}`}
+                          className="rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)]/55 p-4 transition hover:border-[var(--editor-accent)]/35 hover:bg-[var(--editor-panel)]"
+                        >
+                          <h3 className="text-sm font-semibold leading-snug text-[var(--editor-ink)] hover:text-[var(--editor-accent)]">
+                            {item.title}
+                          </h3>
+                          {item.description && (
+                            <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--editor-muted)]">
+                              {item.description}
+                            </p>
+                          )}
+                          {item.shared_topics.length > 0 && (
+                            <p className="mt-3 line-clamp-1 text-xs text-[var(--stone-gray)]">
+                              共同主题：{item.shared_topics.map((topic) => topic.title).join('、')}
+                            </p>
+                          )}
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
 
             {related.results.length > 0 && (
               <section className="mt-14 sm:mt-16 border-t border-[var(--editor-line)] pt-8 sm:pt-10">

@@ -333,6 +333,75 @@ export interface TransformOptions {
   env?: AIEnv
 }
 
+export interface AiJsonObjectOptions {
+  db?: D1Database
+  env?: AIEnv
+  profileId?: number
+  temperature?: number
+  maxTokens?: number
+}
+
+export async function generateAiJsonObject(
+  messages: Array<{ role: 'system' | 'user'; content: string }>,
+  options: AiJsonObjectOptions = {},
+): Promise<Record<string, unknown> | null> {
+  const config = await resolveConfig(options.env, options.db, options.profileId)
+  if (config.strategy === 'disabled') {
+    throw new Error(config.reason)
+  }
+
+  const temperature = options.temperature ?? config.temperature
+  const maxTokens = Math.min(options.maxTokens ?? config.maxTokens, config.maxTokens)
+  let resultText = ''
+
+  if (config.strategy === 'workers-ai') {
+    resultText = await runWorkersAiText(
+      {
+        ...config,
+        temperature,
+        maxTokens,
+      },
+      messages,
+      { type: 'json_object' },
+    )
+  } else if (isWorkersAiBaseUrl(config.baseURL)) {
+    const response = await fetch(`${normalizeBaseUrl(config.baseURL)}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages,
+        temperature,
+        max_tokens: maxTokens,
+      }),
+    })
+
+    const rawBody = await response.text().catch(() => '')
+    if (!response.ok) {
+      throw new Error(rawBody.trim() || `AI 请求失败：HTTP ${response.status}`)
+    }
+
+    const payload = rawBody ? JSON.parse(rawBody) : null
+    resultText = getWorkersAiAssistantPayload(payload).content || extractWorkersAiText(payload)
+  } else {
+    const client = getClientFromConfig(config)
+    const response = await client.chat.completions.create({
+      model: config.model,
+      messages,
+      temperature,
+      max_tokens: maxTokens,
+      response_format: { type: 'json_object' },
+    })
+
+    resultText = getExternalAssistantPayload(response).content || ''
+  }
+
+  return parseJsonObject(resultText)
+}
+
 /** 编辑器 AI 操作（支持动态 prompt + custom 自由输入） */
 export async function transformEditorSelectionStream(
   text: string,

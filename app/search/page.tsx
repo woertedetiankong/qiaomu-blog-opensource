@@ -1,5 +1,6 @@
 import { searchPosts } from '@/lib/db'
 import { getAppCloudflareEnv } from '@/lib/cloudflare'
+import { searchPublicTopics } from '@/lib/knowledge'
 import Link from 'next/link'
 import { SiteHeader } from '@/components/SiteHeader'
 import { SiteFooter } from '@/components/SiteFooter'
@@ -29,6 +30,7 @@ export default async function SearchPage({
   const query = q?.trim() || ''
 
   let posts: Awaited<ReturnType<typeof searchPosts>> = []
+  let topics: Awaited<ReturnType<typeof searchPublicTopics>> = []
   let navLinks: SiteNavLink[] = []
   let categories: SiteCategoryLink[] = []
   let defaultTheme: Theme = 'default'
@@ -42,7 +44,10 @@ export default async function SearchPage({
       defaultTheme = headerData.defaultTheme
 
       if (query) {
-        posts = await searchPosts(env.DB, query, 100)
+        ;[posts, topics] = await Promise.all([
+          searchPosts(env.DB, query, 100),
+          searchPublicTopics(env.DB, query, 30),
+        ])
       }
     }
   } catch (e) {
@@ -66,7 +71,7 @@ export default async function SearchPage({
           </h1>
           {query ? (
             <p className="text-sm text-[var(--editor-muted)]">
-              关键词 &quot;{query}&quot; 找到 {posts.length} 篇文章
+              Query &quot;{query}&quot; found {posts.length} posts and {topics.length} topics
             </p>
           ) : (
             <p className="text-sm text-[var(--editor-muted)]">
@@ -75,7 +80,7 @@ export default async function SearchPage({
           )}
         </div>
 
-        {query && posts.length === 0 ? (
+        {query && posts.length === 0 && topics.length === 0 ? (
           <div className="text-center py-20">
             <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-[var(--editor-soft)] flex items-center justify-center">
               <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="text-[var(--stone-gray)]">
@@ -88,6 +93,25 @@ export default async function SearchPage({
           </div>
         ) : query ? (
           <div className="space-y-0">
+            {topics.length > 0 && (
+              <section className="mb-8 rounded-xl border border-[var(--editor-line)] bg-[var(--editor-panel)] p-4 sm:p-5">
+                <h2 className="mb-3 text-sm font-semibold text-[var(--editor-ink)]">相关主题</h2>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {topics.map((topic) => (
+                    <Link
+                      key={topic.slug}
+                      href={`/topics/${topic.slug}`}
+                      className="rounded-lg border border-[var(--editor-line)] bg-[var(--background)] p-3 transition hover:border-[var(--editor-accent)]/35"
+                    >
+                      <div className="text-sm font-medium text-[var(--editor-ink)]">{topic.title}</div>
+                      {topic.summary && (
+                        <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--editor-muted)]">{topic.summary}</p>
+                      )}
+                    </Link>
+                  ))}
+                </div>
+              </section>
+            )}
             {posts.map((post, index) => (
               <article
                 key={post.slug}

@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   enqueueBackgroundJob: vi.fn(),
   getRouteContextWithDb: vi.fn(),
   parseJsonBody: vi.fn(),
+  createKnowledgeIngestSuggestions: vi.fn(),
+  maybeGenerateKnowledgeAutoSuggestions: vi.fn(),
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -37,6 +39,14 @@ vi.mock('@/lib/server/route-helpers', () => ({
   parseJsonBody: mocks.parseJsonBody,
 }))
 
+vi.mock('@/lib/knowledge', () => ({
+  createKnowledgeIngestSuggestions: mocks.createKnowledgeIngestSuggestions,
+}))
+
+vi.mock('@/lib/knowledge-ai', () => ({
+  maybeGenerateKnowledgeAutoSuggestions: mocks.maybeGenerateKnowledgeAutoSuggestions,
+}))
+
 import { PUT } from '@/app/api/admin/posts/[slug]/route'
 
 describe('/api/admin/posts/[slug] route', () => {
@@ -61,6 +71,8 @@ describe('/api/admin/posts/[slug] route', () => {
     })
     mocks.invalidatePublicContentCache.mockRejectedValue(new Error('cache down'))
     mocks.enqueueBackgroundJob.mockResolvedValue(undefined)
+    mocks.createKnowledgeIngestSuggestions.mockResolvedValue(1)
+    mocks.maybeGenerateKnowledgeAutoSuggestions.mockResolvedValue({ skipped: false, created: 1, posts: 1 })
   })
 
   it('updates a post, falls back description, and tolerates cache invalidation failures', async () => {
@@ -89,5 +101,45 @@ describe('/api/admin/posts/[slug] route', () => {
     )
     expect(mocks.enqueueBackgroundJob).toHaveBeenCalledTimes(1)
     expect(body).toEqual({ success: true, slug: 'next_slug' })
+  })
+
+  it('schedules knowledge automation when admin updates include knowledge metadata', async () => {
+    const waitUntil = vi.fn()
+    mocks.getRouteContextWithDb.mockResolvedValue({
+      ok: true,
+      env: { CACHE: {} },
+      db: { kind: 'db' },
+      ctx: { waitUntil },
+    })
+    mocks.parseJsonBody.mockResolvedValue({
+      title: '文章标题',
+      content: '更新后的正文',
+      source_url: 'https://example.com/post',
+      wikilinks: ['知识花园'],
+    })
+    const request = {
+      cookies: {
+        get: vi.fn(() => ({ value: 'token' })),
+      },
+    } as never
+
+    await PUT(request, {
+      params: Promise.resolve({ slug: 'old-slug' }),
+    })
+    await waitUntil.mock.calls[0]?.[0]
+
+    expect(mocks.createKnowledgeIngestSuggestions).toHaveBeenCalledWith(
+      { kind: 'db' },
+      expect.objectContaining({
+        postId: 7,
+        sourceUrl: 'https://example.com/post',
+        wikilinks: ['知识花园'],
+      }),
+    )
+    expect(mocks.maybeGenerateKnowledgeAutoSuggestions).toHaveBeenCalledWith({
+      db: { kind: 'db' },
+      env: { CACHE: {} },
+      postId: 7,
+    })
   })
 })

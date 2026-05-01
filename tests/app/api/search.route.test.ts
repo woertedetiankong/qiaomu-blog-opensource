@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   getAppCloudflareEnv: vi.fn(),
   searchPostsWithStrategy: vi.fn(),
+  searchPublicTopics: vi.fn(),
 }))
 
 vi.mock('@/lib/cloudflare', () => ({
@@ -13,11 +14,16 @@ vi.mock('@/lib/related-content', () => ({
   searchPostsWithStrategy: mocks.searchPostsWithStrategy,
 }))
 
+vi.mock('@/lib/knowledge', () => ({
+  searchPublicTopics: mocks.searchPublicTopics,
+}))
+
 import { GET } from '@/app/api/search/route'
 
 describe('/api/search route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.searchPublicTopics.mockResolvedValue([])
   })
 
   it('returns empty results when the query is blank', async () => {
@@ -80,6 +86,42 @@ describe('/api/search route', () => {
           category: 'AI',
           published_at: 1710000000,
           password: true,
+        },
+      ],
+    })
+  })
+
+  it('prepends public topic results', async () => {
+    mocks.getAppCloudflareEnv.mockResolvedValue({ DB: { kind: 'db' } })
+    mocks.searchPostsWithStrategy.mockResolvedValue({
+      strategy: 'fts',
+      source: 'fts',
+      results: [],
+    })
+    mocks.searchPublicTopics.mockResolvedValue([
+      {
+        slug: 'llm-wiki',
+        title: 'LLM Wiki',
+        summary: 'Persistent wiki layer',
+        updated_at: 1720000000,
+      },
+    ])
+
+    const response = await GET({
+      nextUrl: new URL('http://test.local/api/search?q=wiki'),
+    } as never)
+
+    await expect(response.json()).resolves.toEqual({
+      strategy: 'fts',
+      source: 'fts',
+      results: [
+        {
+          slug: 'topics/llm-wiki',
+          title: 'LLM Wiki',
+          description: 'Persistent wiki layer',
+          category: '主题',
+          published_at: 1720000000,
+          password: false,
         },
       ],
     })
