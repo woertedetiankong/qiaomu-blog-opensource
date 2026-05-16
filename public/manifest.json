@@ -1,6 +1,6 @@
 {
-  "name": "乔木博客",
-  "short_name": "乔木博客",
+  "name": "airobot blog",
+  "short_name": "airobot blog",
   "description": "记录思考，分享所学，留住当下。技术、生活、读书笔记的数字花园。",
   "start_url": "/",
   "display": "standalone",

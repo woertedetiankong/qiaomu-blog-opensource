@@ -1,0 +1,16 @@
+[Unit]
+Description=airobotblog WeChat bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/airobot-wechat-bridge
+EnvironmentFile=/etc/airobot-wechat-bridge/bridge.env
+ExecStart=/usr/bin/node /opt/airobot-wechat-bridge/server.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

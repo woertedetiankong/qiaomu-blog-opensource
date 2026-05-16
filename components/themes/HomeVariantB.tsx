@@ -38,8 +38,7 @@ function EditorialNavBar({
   navLinks: SiteNavLink[]
 }) {
   const defaultLinks = [
-    { label: 'GitHub', url: 'https://github.com/joeseesun/', openInNewTab: true },
-    { label: 'Twitter', url: 'https://x.com/vista8/', openInNewTab: true },
+    { label: 'GitHub', url: 'https://github.com/joeseesun/airobot-blog-opensource', openInNewTab: true },
     { label: 'RSS', url: '/feed.xml', openInNewTab: false },
   ]
   const links = navLinks.length > 0 ? navLinks : defaultLinks
@@ -119,14 +118,14 @@ export function HomeVariantB({
         <Link href="/" style={{ textDecoration: 'none', color: 'inherit' }}>
           <h1 className="editorial-masthead-title" style={{
             margin: 0,
-            fontSize: 'clamp(72px, 12vw, 180px)',
+            fontSize: 'clamp(56px, 11vw, 164px)',
             fontWeight: 900,
-            lineHeight: 0.88,
-            letterSpacing: '-0.04em',
-            fontFamily: '"Noto Serif SC", "Source Han Serif SC", Georgia, serif',
+            lineHeight: 0.92,
+            letterSpacing: 0,
+            fontFamily: 'Georgia, "Noto Serif SC", "Source Han Serif SC", serif',
             color: FG,
           }}>
-            乔木<span style={{ color: ACCENT }}>·</span>博客
+            airobot<span style={{ color: ACCENT }}> blog</span>
           </h1>
         </Link>
         <div className="editorial-masthead-meta" style={{
@@ -165,7 +164,7 @@ export function HomeVariantB({
                     fontSize: 'clamp(28px, 4vw, 52px)',
                     fontWeight: 800,
                     lineHeight: 1.1,
-                    letterSpacing: '-0.02em',
+                    letterSpacing: 0,
                     fontFamily: '"Noto Serif SC", "Source Han Serif SC", Georgia, serif',
                     color: hoverId === featured.slug ? ACCENT : FG,
                     transition: 'color .2s',
@@ -224,7 +223,7 @@ export function HomeVariantB({
                   fontWeight: 900,
                   color: ACCENT,
                   fontFamily: '"Noto Serif SC", serif',
-                  letterSpacing: '-0.05em',
+                  letterSpacing: 0,
                   lineHeight: 0.9,
                   textAlign: 'center',
                 }}>
@@ -277,7 +276,7 @@ export function HomeVariantB({
                   color: BORDER,
                   fontFamily: '"Noto Serif SC", Georgia, serif',
                   minWidth: 52,
-                  letterSpacing: '-0.04em',
+                  letterSpacing: 0,
                   userSelect: 'none',
                 }}>
                   {String(i + 2).padStart(2, '0')}
@@ -300,7 +299,7 @@ export function HomeVariantB({
                     fontSize: 20,
                     fontWeight: 700,
                     lineHeight: 1.25,
-                    letterSpacing: '-0.01em',
+                    letterSpacing: 0,
                     fontFamily: '"Noto Serif SC", Georgia, serif',
                     color: hoverId === post.slug ? ACCENT : FG,
                     transition: 'color .2s',
@@ -361,7 +360,7 @@ export function HomeVariantB({
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         letterSpacing: '0.1em',
       }}>
-        <span>© {new Date().getFullYear()} 乔木博客</span>
+        <span>© {new Date().getFullYear()} airobot blog</span>
         <span>独立 · 不商业化 · RSS 友好</span>
       </div>
 

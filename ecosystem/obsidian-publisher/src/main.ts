@@ -42,14 +42,14 @@ export default class QmblogPublisher extends Plugin {
     await this.loadSettings();
 
     // 1. Ribbon icon (left sidebar)
-    this.addRibbonIcon("upload-cloud", "发布到 Qiaomu Blog", async () => {
+    this.addRibbonIcon("upload-cloud", "发布到 airobot blog", async () => {
       await this.publishCurrentNote();
     });
 
     // 2. Command palette
     this.addCommand({
-      id: "publish-to-qiaomu-blog",
-      name: "发布到 Qiaomu Blog",
+      id: "publish-to-airobot-blog",
+      name: "发布到 airobot blog",
       editorCallback: () => {
         this.publishCurrentNote();
       },
@@ -57,7 +57,7 @@ export default class QmblogPublisher extends Plugin {
 
     // 3. Status bar (bottom)
     this.statusBarEl = this.addStatusBarItem();
-    this.statusBarEl.setText("Qiaomu Blog");
+    this.statusBarEl.setText("airobot blog");
     this.statusBarEl.addClass("mod-clickable");
     this.statusBarEl.onClickEvent(() => {
       this.publishCurrentNote();
@@ -68,7 +68,7 @@ export default class QmblogPublisher extends Plugin {
       this.app.workspace.on("editor-menu", (menu) => {
         menu.addItem((item) => {
           item
-            .setTitle("发布到 Qiaomu Blog")
+            .setTitle("发布到 airobot blog")
             .setIcon("upload-cloud")
             .onClick(() => this.publishCurrentNote());
         });
@@ -81,7 +81,7 @@ export default class QmblogPublisher extends Plugin {
         if (file instanceof TFile && file.extension === "md") {
           menu.addItem((item) => {
             item
-              .setTitle("发布到 Qiaomu Blog")
+              .setTitle("发布到 airobot blog")
               .setIcon("upload-cloud")
               .onClick(() => this.publishFile(file));
           });
@@ -108,7 +108,7 @@ export default class QmblogPublisher extends Plugin {
     this.statusBarEl.setText(text);
     if (revertMs) {
       setTimeout(() => {
-        if (this.statusBarEl) this.statusBarEl.setText("Qiaomu Blog");
+        if (this.statusBarEl) this.statusBarEl.setText("airobot blog");
       }, revertMs);
     }
   }
@@ -161,17 +161,17 @@ export default class QmblogPublisher extends Plugin {
       this,
       title,
       async (options, onProgress) => {
-        this.setStatus("Qiaomu Blog \u23F3");
+        this.setStatus("airobot blog \u23F3");
         try {
           const result = await this.doPublish(file, content, options, onProgress);
           if (result.success) {
-            this.setStatus("Qiaomu Blog \u2713", 3000);
+            this.setStatus("airobot blog \u2713", 3000);
           } else {
-            this.setStatus("Qiaomu Blog \u2717", 5000);
+            this.setStatus("airobot blog \u2717", 5000);
           }
           return result;
         } catch (e) {
-          this.setStatus("Qiaomu Blog \u2717", 5000);
+          this.setStatus("airobot blog \u2717", 5000);
           throw e;
         }
       }
@@ -369,7 +369,7 @@ export default class QmblogPublisher extends Plugin {
         src = src.slice(1, -1);
       }
 
-      // Skip URLs (http/https) and already-uploaded qmblog URLs
+      // Skip URLs (http/https) and already-uploaded airobotblog URLs
       if (src.startsWith("http://") || src.startsWith("https://")) {
         continue;
       }
@@ -421,7 +421,7 @@ export default class QmblogPublisher extends Plugin {
   }
 
   /**
-   * Find remote (non-qmblog) image URLs in markdown
+   * Find remote (non-airobotblog) image URLs in markdown
    */
   findRemoteImageRefs(
     content: string
@@ -436,7 +436,7 @@ export default class QmblogPublisher extends Plugin {
     while ((match = mdRegex.exec(content)) !== null) {
       const src = match[2].trim();
 
-      // Skip qmblog URLs - already hosted
+      // Skip airobotblog URLs - already hosted
       try {
         const url = new URL(src);
         if (url.host === apiHost) continue;
@@ -578,7 +578,7 @@ export default class QmblogPublisher extends Plugin {
   }
 
   /**
-   * Upload a file to qmblog R2 via /api/uploads
+   * Upload a file to airobotblog R2 via /api/uploads
    */
   async uploadFile(
     buffer: ArrayBuffer,

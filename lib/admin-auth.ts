@@ -76,9 +76,12 @@ export async function isAdminAuthenticated(
 
 // ── API Token 认证 ──
 
-/** 生成 API Token（qm_ 前缀 + 32 位 nanoid） */
+const API_TOKEN_PREFIX = 'ab_'
+const LEGACY_API_TOKEN_PREFIXES = ['qm_'] as const
+
+/** 生成 API Token（ab_ 前缀 + 32 位 nanoid） */
 export function generateApiToken(): string {
-  return `qm_${nanoid(32)}`
+  return `${API_TOKEN_PREFIX}${nanoid(32)}`
 }
 
 interface ApiTokenRow {
@@ -88,7 +91,13 @@ interface ApiTokenRow {
 
 /** 验证 API Token（查询数据库，更新 last_used_at） */
 export async function verifyApiToken(db: D1Database, token: string): Promise<boolean> {
-  if (!token || !token.startsWith('qm_')) return false
+  if (!token) return false
+
+  const hasValidPrefix =
+    token.startsWith(API_TOKEN_PREFIX) ||
+    LEGACY_API_TOKEN_PREFIXES.some((prefix) => token.startsWith(prefix))
+
+  if (!hasValidPrefix) return false
   try {
     const row = await db
       .prepare('SELECT id, is_active FROM api_tokens WHERE token = ?')

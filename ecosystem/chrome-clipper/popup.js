@@ -1,5 +1,5 @@
 /**
- * Qiaomu Blog Clipper - Popup Script (Redesigned)
+ * airobot blog Clipper - Popup Script (Redesigned)
  *
  * Views: clip | settings | progress | success | error
  */

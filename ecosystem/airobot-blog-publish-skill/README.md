@@ -1,6 +1,6 @@
-# qiaomu-blog-publish Skill
+# airobot-blog-publish Skill
 
-这个目录放的是配套的 Claude Skill，用来把 Markdown、纯文本或网页内容直接发布到你自己的 Qiaomu Blog。
+这个目录放的是配套的 Claude Skill，用来把 Markdown、纯文本或网页内容直接发布到你自己的 airobot blog。
 
 ## 能做什么
 
@@ -14,7 +14,7 @@
 把这个目录复制或软链接到：
 
 ```bash
-~/.claude/skills/qiaomu-blog-publish/
+~/.claude/skills/airobot-blog-publish/
 ```
 
 至少需要保留：
@@ -28,7 +28,7 @@
 ### 1. 环境变量
 
 ```bash
-export QIAOMU_BLOG_API_TOKEN="qm_xxx"
+export AIROBOT_BLOG_API_TOKEN="ab_xxx"
 ```
 
 ### 2. 配置文件
@@ -36,14 +36,14 @@ export QIAOMU_BLOG_API_TOKEN="qm_xxx"
 ```json
 {
   "apiUrl": "https://your-domain.com",
-  "token": "qm_xxx"
+  "token": "ab_xxx"
 }
 ```
 
 保存到：
 
 ```bash
-~/.claude/skills/qiaomu-blog-publish/config.json
+~/.claude/skills/airobot-blog-publish/config.json
 ```
 
 API Token 可以在你自己的博客后台 `设置 -> API Token` 里生成。
@@ -51,12 +51,12 @@ API Token 可以在你自己的博客后台 `设置 -> API Token` 里生成。
 ## 使用示例
 
 ```bash
-/qiaomu-blog-publish ~/Documents/my-article.md
-/qiaomu-blog-publish https://example.com/article
+/airobot-blog-publish ~/Documents/my-article.md
+/airobot-blog-publish https://example.com/article
 ```
 
 也可以直接说：
 
 - “把这篇文章发布到博客”
 - “发布成草稿”
-- “发到 Qiaomu Blog”
+- “发到 airobot blog”

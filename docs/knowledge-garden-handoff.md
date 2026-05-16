@@ -4,7 +4,7 @@
 
 ## 当前目标
 
-把 Qiaomu Blog 从普通文章发布系统升级为“Obsidian 优先的知识花园博客”。
+把 airobot blog 从普通文章发布系统升级为“Obsidian 优先的知识花园博客”。
 
 第一版定位不是完整 RAG 问答系统，而是先落地 LLM Wiki 的核心结构：
 

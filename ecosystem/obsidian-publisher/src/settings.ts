@@ -24,9 +24,9 @@ export class QmblogSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     // Header
-    containerEl.createEl("h1", { text: "Qiaomu Blog Publisher" });
+    containerEl.createEl("h1", { text: "airobot blog Publisher" });
     containerEl.createEl("p", {
-      text: "将 Obsidian 笔记发布到你自己的 Qiaomu Blog",
+      text: "将 Obsidian 笔记发布到你自己的 airobot blog",
       cls: "setting-item-description",
     });
 
@@ -54,7 +54,7 @@ export class QmblogSettingTab extends PluginSettingTab {
         text.inputEl.type = "password";
         text.inputEl.style.width = "300px";
         text
-          .setPlaceholder("qm_xxxxxxxxxxxxxxxx")
+          .setPlaceholder("ab_xxxxxxxxxxxxxxxx")
           .setValue(this.plugin.settings.apiToken)
           .onChange(async (value) => {
             this.plugin.settings.apiToken = value.trim();
@@ -104,10 +104,10 @@ export class QmblogSettingTab extends PluginSettingTab {
     usageDesc.innerHTML = `
       <ul style="margin: 8px 0; padding-left: 20px; line-height: 1.8;">
         <li>点击左侧栏 <strong>上传图标</strong> 发布当前笔记</li>
-        <li>使用命令面板搜索 <strong>「发布到 Qiaomu Blog」</strong></li>
+        <li>使用命令面板搜索 <strong>「发布到 airobot blog」</strong></li>
         <li>在编辑器中 <strong>右键菜单</strong> 选择发布</li>
         <li>在文件管理器中 <strong>右键文件</strong> 选择发布</li>
-        <li>点击底部状态栏 <strong>「Qiaomu Blog」</strong> 快速发布</li>
+        <li>点击底部状态栏 <strong>「airobot blog」</strong> 快速发布</li>
       </ul>
     `;
   }

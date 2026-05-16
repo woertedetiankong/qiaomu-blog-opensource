@@ -1,1 +1,17 @@
-<svg fill="none" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill-rule="evenodd" clip-rule="evenodd" d="M1.5 2.5h13v10a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM0 1h16v11.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 0 12.5zm3.75 4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5M7 4.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0m1.75.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5" fill="#666"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>airobot blog</title>
+  <circle cx="64" cy="64" r="60" fill="#2563eb"/>
+  <g fill="#ffffff">
+    <rect x="38" y="38" width="52" height="52" rx="11"/>
+    <rect x="58" y="25" width="12" height="9" rx="3"/>
+    <rect x="58" y="94" width="12" height="9" rx="3"/>
+    <rect x="94" y="58" width="9" height="12" rx="3"/>
+    <rect x="25" y="58" width="9" height="12" rx="3"/>
+    <rect x="31" y="43" width="7" height="10" rx="2"/>
+    <rect x="31" y="75" width="7" height="10" rx="2"/>
+    <rect x="90" y="43" width="7" height="10" rx="2"/>
+    <rect x="90" y="75" width="7" height="10" rx="2"/>
+  </g>
+  <rect x="49" y="49" width="30" height="30" rx="6" fill="#2563eb" opacity=".16"/>
+  <text x="64" y="73" fill="#2563eb" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="800" text-anchor="middle">AI</text>
+</svg>
